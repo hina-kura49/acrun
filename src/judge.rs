@@ -202,6 +202,44 @@ fn kill(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Runs the cases on up to `jobs` threads at once and returns the results in case
+/// order. Solutions are mostly waiting for an interpreter to start, so running
+/// them side by side makes `acrun test` about as fast as the slowest sample.
+pub fn run_cases(
+    command: &str,
+    dir: &Path,
+    cases: &[Case],
+    timeout: Duration,
+    float_error: Option<f64>,
+    jobs: usize,
+) -> Vec<Result<CaseResult>> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<Result<CaseResult>>>> =
+        cases.iter().map(|_| Mutex::new(None)).collect();
+    thread::scope(|scope| {
+        for _ in 0..jobs.clamp(1, cases.len().max(1)) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(case) = cases.get(i) else { break };
+                    let result = run_case(command, dir, case, timeout, float_error);
+                    *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(|| Err(anyhow::anyhow!("the case did not run")))
+        })
+        .collect()
+}
+
 pub fn run_case(
     command: &str,
     dir: &Path,
@@ -414,6 +452,42 @@ mod tests {
         let command = expand("{file}", &script, dir.path());
         let result = run_case(&command, dir.path(), case, t, None).unwrap();
         assert_eq!(result.verdict, Verdict::Ac, "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_cases_side_by_side_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests");
+        fs::create_dir(&tests).unwrap();
+        for n in 1..=4 {
+            fs::write(tests.join(format!("s-{n}.in")), format!("{n}\n")).unwrap();
+            let out = if n == 3 {
+                "x".to_string()
+            } else {
+                n.to_string()
+            };
+            fs::write(tests.join(format!("s-{n}.out")), format!("{out}\n")).unwrap();
+        }
+        let cases = collect_cases(dir.path()).unwrap();
+        let start = Instant::now();
+        let results = run_cases(
+            "sleep 0.5; cat",
+            dir.path(),
+            &cases,
+            Duration::from_secs(5),
+            None,
+            4,
+        );
+        let elapsed = start.elapsed();
+        let verdicts: Vec<_> = results.into_iter().map(|r| r.unwrap().verdict).collect();
+        assert_eq!(
+            verdicts,
+            [Verdict::Ac, Verdict::Ac, Verdict::Wa, Verdict::Ac]
+        );
+        assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+        let one = run_cases("cat", dir.path(), &cases, Duration::from_secs(5), None, 1);
+        assert_eq!(one.len(), 4);
     }
 
     #[cfg(unix)]

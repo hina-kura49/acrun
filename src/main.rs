@@ -62,6 +62,9 @@ enum Cmd {
         /// Time limit per sample in milliseconds (default: the task's limit)
         #[arg(short, long)]
         timeout: Option<u64>,
+        /// Samples run at the same time (default: the number of CPUs; 1 for exact timings)
+        #[arg(short, long)]
+        jobs: Option<usize>,
     },
     /// Copy the solution to the clipboard and open the submit page
     #[command(alias = "s")]
@@ -196,7 +199,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             file,
             error,
             timeout,
-        } => return test(file, error, timeout),
+            jobs,
+        } => return test(file, error, timeout, jobs),
         Cmd::Submit { file, no_copy } => submit(file, no_copy)?,
         Cmd::Login => login()?,
         Cmd::Logout => logout()?,
@@ -401,7 +405,12 @@ fn locate(config: &Config, file: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> 
     Ok((found, dir))
 }
 
-fn test(file: Option<PathBuf>, error: Option<f64>, timeout: Option<u64>) -> Result<ExitCode> {
+fn test(
+    file: Option<PathBuf>,
+    error: Option<f64>,
+    timeout: Option<u64>,
+    jobs: Option<usize>,
+) -> Result<ExitCode> {
     let config = Config::load()?;
     let (file, dir) = locate(&config, file)?;
     let meta = TaskMeta::read(&dir).ok();
@@ -424,9 +433,11 @@ fn test(file: Option<PathBuf>, error: Option<f64>, timeout: Option<u64>) -> Resu
         bail!("no samples in {}", dir.join("tests").display());
     }
 
+    let jobs = jobs.unwrap_or_else(|| thread::available_parallelism().map_or(1, |n| n.get()));
+    let results = judge::run_cases(&command, &dir, &cases, timeout, error, jobs);
     let mut passed = 0;
-    for case in &cases {
-        let result = judge::run_case(&command, &dir, case, timeout, error)?;
+    for (case, result) in cases.iter().zip(results) {
+        let result = result?;
         let color = if result.verdict == Verdict::Ac {
             "32"
         } else {
