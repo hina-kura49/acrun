@@ -36,6 +36,26 @@ acrun keeps the part that touches AtCoder as small as possible:
 
 ## Install
 
+Homebrew (macOS / Linux):
+
+```sh
+brew install hina-kura49/tap/acrun
+```
+
+Shell script (macOS / Linux):
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/hina-kura49/acrun/releases/latest/download/acrun-installer.sh | sh
+```
+
+PowerShell (Windows):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/hina-kura49/acrun/releases/latest/download/acrun-installer.ps1 | iex"
+```
+
+You can also download a binary from [Releases](https://github.com/hina-kura49/acrun/releases), or build it with Cargo:
+
 ```sh
 cargo install --git https://github.com/hina-kura49/acrun
 ```

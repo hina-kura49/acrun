@@ -5,6 +5,7 @@ edition = "2024"
 description = "Fetch AtCoder samples, test your solution locally, and get ready to submit"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/hina-kura49/acrun"
+homepage = "https://github.com/hina-kura49/acrun"
 readme = "README.md"
 keywords = ["atcoder", "competitive-programming", "cli", "neovim"]
 categories = ["command-line-utilities", "development-tools::testing"]
@@ -23,3 +24,8 @@ wait-timeout = "0.2.1"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

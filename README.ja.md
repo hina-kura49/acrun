@@ -36,6 +36,26 @@ acrun は、AtCoder に触れる部分をできるだけ小さくしています
 
 ## 入れ方
 
+Homebrew（macOS・Linux）:
+
+```sh
+brew install hina-kura49/tap/acrun
+```
+
+シェルのスクリプト（macOS・Linux）:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/hina-kura49/acrun/releases/latest/download/acrun-installer.sh | sh
+```
+
+PowerShell（Windows）:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/hina-kura49/acrun/releases/latest/download/acrun-installer.ps1 | iex"
+```
+
+[Releases](https://github.com/hina-kura49/acrun/releases) から実行ファイルをダウンロードしても、Cargo で作ってもかまいません。
+
 ```sh
 cargo install --git https://github.com/hina-kura49/acrun
 ```
