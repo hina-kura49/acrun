@@ -77,10 +77,59 @@ enum Cmd {
     Logout,
     /// Write the default config file and a templates directory
     Init,
+    /// Print a shell function that moves you into the task directory after `acrun problems`
+    ///
+    /// Add `eval "$(acrun shell-init zsh)"` to ~/.zshrc (bash: ~/.bashrc;
+    /// fish: `acrun shell-init fish | source` in config.fish).
+    ShellInit {
+        #[arg(value_enum)]
+        shell: Shell,
+    },
     /// Browse AtCoder problems by difficulty and pick the next one to solve
     #[command(alias = "p")]
     Problems(ProblemsArgs),
 }
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Shell {
+    Zsh,
+    Bash,
+    Fish,
+}
+
+/// Set by the `shell-init` function: where to write the directory to move into.
+const CD_FILE_ENV: &str = "ACRUN_CD_FILE";
+
+const POSIX_INIT: &str = r#"# acrun: move into the task directory picked in `acrun problems`.
+acrun() {
+  local acrun_cd_file acrun_ret acrun_dir
+  acrun_cd_file="$(mktemp "${TMPDIR:-/tmp}/acrun-cd.XXXXXX")" || return
+  ACRUN_CD_FILE="$acrun_cd_file" command acrun "$@"
+  acrun_ret=$?
+  acrun_dir="$(cat -- "$acrun_cd_file" 2>/dev/null)"
+  rm -f -- "$acrun_cd_file"
+  if [ -n "$acrun_dir" ] && [ -d "$acrun_dir" ]; then
+    cd -- "$acrun_dir" || return
+  fi
+  return $acrun_ret
+}
+"#;
+
+const FISH_INIT: &str = r#"# acrun: move into the task directory picked in `acrun problems`.
+function acrun
+    set -l tmp /tmp
+    set -q TMPDIR; and set tmp $TMPDIR
+    set -l cd_file (mktemp "$tmp/acrun-cd.XXXXXX"); or return
+    ACRUN_CD_FILE=$cd_file command acrun $argv
+    set -l ret $status
+    set -l dir (cat -- $cd_file 2>/dev/null)
+    rm -f -- $cd_file
+    if test -n "$dir"; and test -d "$dir"
+        cd -- $dir
+    end
+    return $ret
+end
+"#;
 
 #[derive(clap::Args)]
 struct ProblemsArgs {
@@ -152,6 +201,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Login => login()?,
         Cmd::Logout => logout()?,
         Cmd::Init => init()?,
+        Cmd::ShellInit { shell } => print!(
+            "{}",
+            match shell {
+                Shell::Zsh | Shell::Bash => POSIX_INIT,
+                Shell::Fish => FISH_INIT,
+            }
+        ),
         Cmd::Problems(args) => problems(args)?,
     }
     Ok(ExitCode::SUCCESS)
@@ -570,6 +626,17 @@ fn set_up_problem(config: &Config, problem: &Problem, lang: Option<&str>) -> Res
         problem.id,
         problem.title
     );
-    eprintln!("next: cd {}", dir.display());
+    // With the shell function from `acrun shell-init`, the shell moves into the directory.
+    match std::env::var_os(CD_FILE_ENV).filter(|f| !f.is_empty()) {
+        Some(cd_file) => {
+            let abs = fs::canonicalize(&dir)?;
+            fs::write(&cd_file, abs.to_string_lossy().as_bytes())?;
+            eprintln!("{} {}", paint("moved to", "32"), dir.display());
+        }
+        None => eprintln!(
+            "next: cd {}   (run `acrun shell-init --help` to move there automatically)",
+            dir.display()
+        ),
+    }
     Ok(())
 }

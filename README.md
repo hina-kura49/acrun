@@ -89,6 +89,7 @@ acrun submit            # copy the code and open the submit page
 | `acrun submit [FILE]` (`s`) | Copy the solution to the clipboard and open the submit page (`--no-copy` only opens it). |
 | `acrun login` / `logout` | Save / remove the `REVEL_SESSION` cookie (needed only for running contests). |
 | `acrun init` | Write the default config file and a templates directory. |
+| `acrun shell-init <zsh\|bash\|fish>` | Print a shell function that moves you into the task directory after `acrun problems` (see below). |
 | `acrun problems` (`p`) | Browse problems by difficulty and set one up. See [below](#pick-your-next-problem). |
 
 Answers are compared like AtCoder's judge: tokens must match, while trailing spaces and the final newline are ignored.
@@ -125,6 +126,17 @@ atcoder_user = "your_atcoder_id"
 | `?` / `q` | Help / quit |
 
 ✓ is AC, ✗ is submitted but not AC yet. A difficulty with `?` is an estimate from few contestants.
+
+**Move into the picked problem.** A program cannot change the directory of the shell that started it, so acrun comes with a small shell function that does it after `Enter`:
+
+```sh
+# ~/.zshrc or ~/.bashrc
+eval "$(acrun shell-init zsh)"   # or bash
+# ~/.config/fish/config.fish
+acrun shell-init fish | source
+```
+
+With it, `acrun problems` → `Enter` leaves you in `abc300/c/`, ready for `nvim main.py`.
 
 For scripts, the same filters work without the full screen:
 
