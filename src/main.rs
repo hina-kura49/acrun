@@ -221,8 +221,10 @@ fn paint(text: &str, color: &str) -> String {
     }
 }
 
-fn pick_language<'a>(config: &'a Config, name: Option<&str>) -> Result<&'a Language> {
-    config.language(name.unwrap_or(&config.default_language))
+/// The language to use and its key in the config.
+fn pick_language<'a>(config: &'a Config, name: Option<&str>) -> Result<(String, &'a Language)> {
+    let name = name.unwrap_or(&config.default_language);
+    Ok((name.to_string(), config.language(name)?))
 }
 
 /// The task statement in Markdown, next to the solution file.
@@ -305,7 +307,7 @@ fn warn_about_layout(page: &atcoder::TaskPage, url: &str) {
 
 fn new(contest: &str, lang: Option<&str>, only: &[String]) -> Result<()> {
     let config = Config::load()?;
-    let lang = pick_language(&config, lang)?;
+    let (lang_name, lang) = pick_language(&config, lang)?;
     let contest = atcoder::parse_contest_id(contest)?;
     let client = atcoder::Client::new()?;
     let tasks: Vec<_> = client
@@ -315,6 +317,11 @@ fn new(contest: &str, lang: Option<&str>, only: &[String]) -> Result<()> {
         .collect();
     if tasks.is_empty() {
         bail!("no tasks matched {only:?}");
+    }
+    for label in only {
+        if !tasks.iter().any(|t| t.label.eq_ignore_ascii_case(label)) {
+            eprintln!("{} no task `{label}` in {contest}", paint("warning:", "33"));
+        }
     }
     for (i, task) in tasks.iter().enumerate() {
         if i > 0 {
@@ -327,6 +334,7 @@ fn new(contest: &str, lang: Option<&str>, only: &[String]) -> Result<()> {
             task: task.id.clone(),
             url: task.url.clone(),
             time_limit_ms: None,
+            language: Some(lang_name.clone()),
         };
         let count = prepare_task(&client, &dir, meta, lang)?;
         eprintln!(
@@ -340,7 +348,7 @@ fn new(contest: &str, lang: Option<&str>, only: &[String]) -> Result<()> {
 
 fn fetch(url: &str, dir: Option<PathBuf>, lang: Option<&str>) -> Result<()> {
     let config = Config::load()?;
-    let lang = pick_language(&config, lang)?;
+    let (lang_name, lang) = pick_language(&config, lang)?;
     let (contest, task) = atcoder::parse_task_url(url)?;
     let dir = dir.unwrap_or_else(|| PathBuf::from("."));
     let url = format!("{}/contests/{contest}/tasks/{task}", atcoder::BASE_URL);
@@ -353,6 +361,7 @@ fn fetch(url: &str, dir: Option<PathBuf>, lang: Option<&str>) -> Result<()> {
             task,
             url,
             time_limit_ms: None,
+            language: Some(lang_name),
         },
         lang,
     )?;
@@ -364,7 +373,8 @@ fn fetch(url: &str, dir: Option<PathBuf>, lang: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Resolves the solution file and its task directory.
+/// Resolves the solution file and its task directory. Without a file, the file of the
+/// language recorded in `.acrun.toml` is tried first, then the default language's.
 fn locate(config: &Config, file: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> {
     if let Some(file) = file {
         let file =
@@ -376,8 +386,14 @@ fn locate(config: &Config, file: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> 
         return Ok((file, dir));
     }
     let dir = std::env::current_dir()?;
-    let default = config.languages.get(&config.default_language).into_iter();
-    let found = default
+    let recorded = TaskMeta::read(&dir)
+        .ok()
+        .and_then(|m| m.language)
+        .and_then(|k| config.languages.get(&k));
+    let default = config.languages.get(&config.default_language);
+    let found = recorded
+        .into_iter()
+        .chain(default)
         .chain(config.languages.values())
         .map(|l| dir.join(&l.file))
         .find(|p| p.exists())
@@ -388,10 +404,11 @@ fn locate(config: &Config, file: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> 
 fn test(file: Option<PathBuf>, error: Option<f64>, timeout: Option<u64>) -> Result<ExitCode> {
     let config = Config::load()?;
     let (file, dir) = locate(&config, file)?;
-    let (_, lang) = config
-        .language_for_file(&file)
-        .with_context(|| format!("no language in the config matches {}", file.display()))?;
     let meta = TaskMeta::read(&dir).ok();
+    let recorded = meta.as_ref().and_then(|m| m.language.as_deref());
+    let (_, lang) = config
+        .language_for_file(&file, recorded)
+        .with_context(|| format!("no language in the config matches {}", file.display()))?;
     let limit = timeout
         .or(meta.as_ref().and_then(|m| m.time_limit_ms))
         .unwrap_or(config.timeout_ms);
@@ -430,9 +447,9 @@ fn test(file: Option<PathBuf>, error: Option<f64>, timeout: Option<u64>) -> Resu
             passed += 1;
             continue;
         }
-        show("input", &fs::read_to_string(&case.input)?);
+        show("input", &read_lossy(&case.input)?);
         if result.verdict == Verdict::Wa {
-            show("expected", &fs::read_to_string(&case.output)?);
+            show("expected", &read_lossy(&case.output)?);
             show("actual", &result.stdout);
         }
         if let Some(code) = result.exit_code.filter(|_| result.verdict == Verdict::Re) {
@@ -450,6 +467,11 @@ fn test(file: Option<PathBuf>, error: Option<f64>, timeout: Option<u64>) -> Resu
         eprintln!("{}", paint(&summary, "31"));
         Ok(ExitCode::FAILURE)
     }
+}
+
+/// Reads a sample file for display; bytes that are not UTF-8 are replaced.
+fn read_lossy(path: &Path) -> Result<String> {
+    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
 }
 
 fn show(title: &str, text: &str) {
@@ -622,7 +644,7 @@ fn list_line(p: &Problem, color: bool) -> String {
 
 /// What Enter in the picker does: the same files as `acrun new <contest> -o <task>`.
 fn set_up_problem(config: &Config, problem: &Problem, lang: Option<&str>) -> Result<()> {
-    let lang = pick_language(config, lang)?;
+    let (lang_name, lang) = pick_language(config, lang)?;
     let dir = Path::new(&problem.contest).join(problem.index.to_lowercase());
     let client = atcoder::Client::new()?;
     let meta = TaskMeta {
@@ -630,6 +652,7 @@ fn set_up_problem(config: &Config, problem: &Problem, lang: Option<&str>) -> Res
         task: problem.id.clone(),
         url: problem.url.clone(),
         time_limit_ms: None,
+        language: Some(lang_name),
     };
     let count = prepare_task(&client, &dir, meta, lang)?;
     eprintln!(

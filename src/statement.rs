@@ -14,10 +14,12 @@ fn selector(css: &str) -> Selector {
 pub fn to_markdown(html: &str) -> Option<String> {
     let doc = Html::parse_document(html);
     let statement = doc.select(&selector("#task-statement")).next()?;
-    // Newer pages have Japanese and English statements; use the Japanese one.
+    // Newer pages have Japanese and English statements; use the Japanese one,
+    // or the English one when there is no Japanese statement.
     let body = statement
         .select(&selector("span.lang-ja"))
         .next()
+        .or_else(|| statement.select(&selector("span.lang-en")).next())
         .unwrap_or(statement);
 
     let mut out = String::new();
@@ -76,7 +78,7 @@ impl Blocks {
     fn walk(&mut self, element: ElementRef) {
         let mut para = String::new();
         for child in element.children() {
-            match ElementRef::wrap(child).filter(|e| is_block(e.value().name())) {
+            match ElementRef::wrap(child).filter(|e| is_block(e.value().name()) || has_blocks(*e)) {
                 Some(el) => {
                     self.block(std::mem::take(&mut para).trim());
                     self.element(el);
@@ -159,6 +161,15 @@ fn is_block(name: &str) -> bool {
             | "style"
             | "button"
     )
+}
+
+/// An inline element (`<span>`) that wraps paragraphs or headings is walked as a
+/// container, not flattened into one line.
+fn has_blocks(el: ElementRef) -> bool {
+    el.descendants()
+        .skip(1)
+        .filter_map(ElementRef::wrap)
+        .any(|e| is_block(e.value().name()))
 }
 
 /// Inline content of a paragraph, list item or heading.
@@ -536,6 +547,20 @@ A B
 (20+25)^2=2025 です。
 ";
         assert_eq!(md, expected);
+    }
+
+    #[test]
+    fn keeps_the_structure_of_an_english_only_statement() {
+        let html = r#"<div id="task-statement"><span class="lang"><span class="lang-en">
+<div class="part"><section><h3>Problem</h3><p>Hello <var>N</var>.</p></section></div>
+<div class="part"><section><h3>Sample Input 1</h3><pre>1 2
+</pre></section></div>
+</span></span></div>"#;
+        let md = to_markdown(html).unwrap();
+        assert_eq!(
+            md,
+            "## Problem\n\nHello N.\n\n## Sample Input 1\n\n```\n1 2\n```\n"
+        );
     }
 
     #[test]

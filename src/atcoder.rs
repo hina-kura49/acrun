@@ -274,11 +274,10 @@ fn sample_heading(title: &str) -> Option<(SampleKind, usize)> {
     Some((kind, digits.parse().ok()?))
 }
 
+/// The HTML parser already drops the newline right after `<pre>`, so a leading empty
+/// line left here is part of the sample (an output whose first line is empty).
 fn normalize_sample(text: &str) -> String {
     let mut text = text.replace("\r\n", "\n");
-    while text.starts_with('\n') {
-        text.remove(0);
-    }
     let trimmed = text.trim_end_matches(['\n', ' ']).len();
     text.truncate(trimmed);
     text.push('\n');
@@ -404,10 +403,20 @@ fn pair_blocks<'a>(blocks: impl Iterator<Item = ElementRef<'a>>) -> Vec<Sample> 
 
 /// Reads `実行時間制限: 2 sec` / `Time Limit: 2000 msec` (old pages put a space before the colon).
 fn parse_time_limit(text: &str) -> Option<u64> {
-    let start = ["実行時間制限", "Time Limit"]
+    // Every place a prefix appears, in page order: statements also say things like
+    // `実行時間制限が通常と異なります`, which must not hide the real `Time Limit: 4 sec`.
+    let mut starts: Vec<usize> = ["実行時間制限", "Time Limit"]
         .iter()
-        .find_map(|p| text.find(p).map(|i| i + p.len()))?;
-    let rest = text[start..].trim_start().strip_prefix(':')?.trim_start();
+        .flat_map(|p| text.match_indices(p).map(|(i, m)| i + m.len()))
+        .collect();
+    starts.sort_unstable();
+    starts
+        .into_iter()
+        .find_map(|start| time_limit_at(&text[start..]))
+}
+
+fn time_limit_at(text: &str) -> Option<u64> {
+    let rest = text.trim_start().strip_prefix(':')?.trim_start();
     let number: String = rest
         .chars()
         .take_while(|c| c.is_ascii_digit() || *c == '.')
@@ -561,6 +570,18 @@ mod tests {
             ("abc387".to_string(), "abc387_a".to_string())
         );
         assert!(parse_task_url("https://atcoder.jp/contests/abc387").is_err());
+    }
+
+    #[test]
+    fn reads_the_time_limit_after_other_mentions() {
+        let text = "実行時間制限が通常と異なります。 Time Limit: 4 sec / Memory Limit: 1024 MiB";
+        assert_eq!(parse_time_limit(text), Some(4000));
+    }
+
+    #[test]
+    fn keeps_a_leading_empty_line_of_a_sample() {
+        assert_eq!(normalize_sample("\n3\n"), "\n3\n");
+        assert_eq!(normalize_sample("3\r\n\r\n"), "3\n");
     }
 
     #[test]

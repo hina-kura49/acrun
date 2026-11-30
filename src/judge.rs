@@ -183,7 +183,8 @@ fn read_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Ve
     })
 }
 
-fn kill(child: &mut Child) {
+/// Stops everything left in the solution's process group (on Unix).
+fn kill_group(child: &Child) {
     #[cfg(unix)]
     if let Ok(pid) = i32::try_from(child.id()) {
         // SAFETY: plain syscall; a negative pid targets the group created by `isolate`.
@@ -191,6 +192,12 @@ fn kill(child: &mut Child) {
             libc::kill(-pid, libc::SIGKILL);
         }
     }
+    #[cfg(not(unix))]
+    let _ = child;
+}
+
+fn kill(child: &mut Child) {
+    kill_group(child);
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -203,7 +210,8 @@ pub fn run_case(
     float_error: Option<f64>,
 ) -> Result<CaseResult> {
     let input = fs::read(&case.input)?;
-    let expected = fs::read_to_string(&case.output)?;
+    // A file that is not UTF-8 is compared as best we can rather than aborting the run.
+    let expected = String::from_utf8_lossy(&fs::read(&case.output)?).into_owned();
 
     let start = Instant::now();
     let mut command_line = shell(command);
@@ -225,7 +233,12 @@ pub fn run_case(
     let stderr = read_pipe(child.stderr.take());
 
     let status = match child.wait_timeout(timeout)? {
-        Some(status) => Some(status),
+        Some(status) => {
+            // Something started in the background (`sleep 9 & echo 3`) would keep the
+            // pipes open and make the readers below wait for it.
+            kill_group(&child);
+            Some(status)
+        }
         None => {
             kill(&mut child);
             None
@@ -401,6 +414,44 @@ mod tests {
         let command = expand("{file}", &script, dir.path());
         let result = run_case(&command, dir.path(), case, t, None).unwrap();
         assert_eq!(result.verdict, Verdict::Ac, "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_process_does_not_hold_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests");
+        fs::create_dir(&tests).unwrap();
+        fs::write(tests.join("s.in"), "").unwrap();
+        fs::write(tests.join("s.out"), "3\n").unwrap();
+        let case = &collect_cases(dir.path()).unwrap()[0];
+        let start = Instant::now();
+        let result = run_case(
+            "sleep 5 & echo 3",
+            dir.path(),
+            case,
+            Duration::from_millis(2000),
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.verdict, Verdict::Ac);
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn expected_output_that_is_not_utf8_does_not_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests");
+        fs::create_dir(&tests).unwrap();
+        fs::write(tests.join("s.in"), "").unwrap();
+        fs::write(tests.join("s.out"), b"\xff\n").unwrap();
+        let case = &collect_cases(dir.path()).unwrap()[0];
+        let result = run_case("echo x", dir.path(), case, Duration::from_secs(5), None).unwrap();
+        assert_eq!(result.verdict, Verdict::Wa);
     }
 
     #[cfg(unix)]
