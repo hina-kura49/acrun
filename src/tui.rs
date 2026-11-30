@@ -466,7 +466,10 @@ pub fn run(
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
     ratatui::restore();
-    result
+    let outcome = result?;
+    // Start with the same order next time (a failure to save is not worth an error).
+    let _ = crate::problems::save_sort(app.sort);
+    Ok(outcome)
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<Outcome> {

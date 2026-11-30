@@ -293,11 +293,23 @@ pub struct Filter {
     pub kind: Option<ContestType>,
     pub diff: DiffRange,
     pub unsolved: bool,
+    /// Also list problems with Korean titles (contests by Korean universities hosted on
+    /// AtCoder, whose statements are in Korean). Hidden by default.
+    pub korean: bool,
+}
+
+/// True if the text contains Hangul syllables or jamo.
+pub fn has_hangul(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c, '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}'))
 }
 
 impl Filter {
     pub fn matches(&self, p: &Problem) -> bool {
         if self.kind.is_some_and(|k| ContestType::of(&p.contest) != k) {
+            return false;
+        }
+        if !self.korean && has_hangul(&p.title) {
             return false;
         }
         if self.unsolved && p.status == Status::Ac {
@@ -314,8 +326,9 @@ impl Filter {
         let index = p.index.to_lowercase();
         let short = format!("{}{index}", p.contest.to_lowercase());
         self.query.to_lowercase().split_whitespace().all(|word| {
-            // A single letter is a problem index (`abc300 c`), not part of a word.
-            if word.chars().count() == 1 {
+            // A single ASCII letter is a problem index (`abc300 c`), not part of a word.
+            // Other single characters (a kanji such as `木`) are searched in the title.
+            if word.len() == 1 && word.as_bytes()[0].is_ascii_alphabetic() {
                 return word == index;
             }
             id.contains(word) || short.contains(word) || title.contains(word)
@@ -323,7 +336,8 @@ impl Filter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Sort {
     #[default]
     Newest,
@@ -567,6 +581,32 @@ impl Rng {
         self.0 = x;
         (x % n.max(1) as u64) as usize
     }
+}
+
+/// Choices remembered between runs of `acrun problems` (`<config dir>/state.toml`).
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct State {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sort: Option<Sort>,
+}
+
+fn state_file() -> PathBuf {
+    crate::config::config_dir().join("state.toml")
+}
+
+/// The order picked the last time the problem picker was closed.
+pub fn saved_sort() -> Option<Sort> {
+    let text = fs::read_to_string(state_file()).ok()?;
+    toml::from_str::<State>(&text).ok()?.sort
+}
+
+pub fn save_sort(sort: Sort) -> Result<()> {
+    let path = state_file();
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(&path, toml::to_string(&State { sort: Some(sort) })?)?;
+    Ok(())
 }
 
 pub fn validate_user(user: &str) -> Result<()> {
@@ -928,6 +968,50 @@ mod tests {
         assert_eq!(ContestType::of("abc"), ContestType::Other);
         assert_eq!(ContestType::of("abcxyz"), ContestType::Other);
         assert_eq!(ContestType::of("practice"), ContestType::Other);
+    }
+
+    #[test]
+    fn hides_korean_titles_unless_asked() {
+        let mut problems = fixture_problems();
+        problems[0].title = "마지막 치팅".into();
+        let korean_id = problems[0].id.clone();
+        let shown = |korean: bool| {
+            let filter = Filter {
+                korean,
+                ..Filter::default()
+            };
+            ids(&problems, &select(&problems, &filter, Sort::Oldest))
+        };
+        assert!(!shown(false).contains(&korean_id));
+        assert!(shown(true).contains(&korean_id));
+        assert!(has_hangul("오fill"));
+        assert!(!has_hangul("木の高さ"));
+    }
+
+    #[test]
+    fn searches_a_single_kanji_in_titles() {
+        let mut problems = fixture_problems();
+        problems[0].title = "木の高さ".into();
+        let id = problems[0].id.clone();
+        let filter = Filter {
+            query: "木".into(),
+            ..Filter::default()
+        };
+        assert_eq!(
+            ids(&problems, &select(&problems, &filter, Sort::Oldest)),
+            [id]
+        );
+    }
+
+    #[test]
+    fn remembered_sort_round_trips() {
+        let state = State {
+            sort: Some(Sort::Easiest),
+        };
+        let text = toml::to_string(&state).unwrap();
+        assert_eq!(text.trim(), "sort = \"easiest\"");
+        assert_eq!(toml::from_str::<State>(&text).unwrap(), state);
+        assert_eq!(toml::from_str::<State>("").unwrap(), State::default());
     }
 
     #[test]

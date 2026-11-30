@@ -118,7 +118,7 @@ atcoder_user = "your_atcoder_id"
 | `t` | Contest type: all → ABC → ARC → AGC → others |
 | `d` / `D` | Difficulty color: any → gray → brown → … → red (`D` goes back) |
 | `u` | Only problems you have not solved |
-| `s` | Sort: newest → oldest → easiest → hardest |
+| `s` | Sort: newest → oldest → easiest → hardest. The picker starts with the order you used last time. |
 | `r` | Jump to a random problem from the current list |
 | `Enter` | Set the problem up like `acrun new` (`abc300/c/` with the samples) and quit |
 | `o` | Open the problem page in your browser |
@@ -134,7 +134,7 @@ acrun problems --list --type arc --sort easiest -n 20 --json  # JSON
 acrun problems --random --diff 1200-1599 --unsolved           # one pick, with its URL
 ```
 
-`--diff` takes `MIN-MAX`, `MIN-` or `-MAX`; `--type` is `abc`, `arc`, `agc` or `other`; `--sort` is `newest`, `oldest`, `easiest` or `hardest`; `-s WORDS` searches.
+`--diff` takes `MIN-MAX`, `MIN-` or `-MAX`; `--type` is `abc`, `arc`, `agc` or `other`; `--sort` is `newest`, `oldest`, `easiest` or `hardest` (default: the order you used last time in the picker); `-s WORDS` searches. Problems with Korean titles (contests by Korean universities held on AtCoder) are hidden unless you pass `--korean`.
 
 **Polite to AtCoder Problems.** The list, the difficulties and your submissions come from the [AtCoder Problems API](https://github.com/kenkoooo/AtCoderProblems/blob/master/doc/api.md), a free community service. acrun keeps them in a cache (`~/.cache/acrun`, `~/Library/Caches/acrun` on macOS, `%LOCALAPPDATA%\acrun` on Windows), downloads at most once a day (`--refresh` to force it), waits more than a second between requests, and asks only for your submissions since the last time. Offline, it shows the cached list and says so.
 

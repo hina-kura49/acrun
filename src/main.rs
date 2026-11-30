@@ -107,9 +107,12 @@ struct ProblemsArgs {
     /// Only problems whose id or title contains these words
     #[arg(long, short = 's')]
     search: Option<String>,
-    /// Order of the list
-    #[arg(long, value_enum, default_value_t = Sort::Newest)]
-    sort: Sort,
+    /// Order of the list (default: the order you used last time in the picker, else newest)
+    #[arg(long, value_enum)]
+    sort: Option<Sort>,
+    /// Also list problems with Korean titles (contests by Korean universities on AtCoder)
+    #[arg(long)]
+    korean: bool,
     /// Print at most this many problems (with --list)
     #[arg(long, short = 'n')]
     limit: Option<usize>,
@@ -470,10 +473,12 @@ fn problems(args: ProblemsArgs) -> Result<()> {
         kind: args.kind,
         diff: args.diff.unwrap_or_default(),
         unsolved: args.unsolved,
+        korean: args.korean,
     };
+    let sort = args.sort.or_else(problems::saved_sort).unwrap_or_default();
 
     if interactive {
-        let outcome = tui::run(loaded.problems, filter, args.sort, user, loaded.notes)?;
+        let outcome = tui::run(loaded.problems, filter, sort, user, loaded.notes)?;
         if let tui::Outcome::Setup(problem) = outcome {
             set_up_problem(&config, &problem, args.lang.as_deref())?;
         }
@@ -483,7 +488,7 @@ fn problems(args: ProblemsArgs) -> Result<()> {
     for note in &loaded.notes {
         eprintln!("{} {note}", paint("note:", "33"));
     }
-    let mut view = problems::select(&loaded.problems, &filter, args.sort);
+    let mut view = problems::select(&loaded.problems, &filter, sort);
     if args.random {
         if view.is_empty() {
             bail!("no problem matches these filters");
