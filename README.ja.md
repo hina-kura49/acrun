@@ -109,7 +109,7 @@ atcoder_user = "自分のID"
 | `t` | コンテストの種類: 全部 → ABC → ARC → AGC → その他 |
 | `d` / `D` | 難易度の色: 指定なし → 灰 → 茶 → … → 赤（`D` で戻る） |
 | `u` | まだ解いていない問題だけ |
-| `s` | 並べ方: 新しい順 → 古い順 → 易しい順 → 難しい順 |
+| `s` | 並べ方: 新しい順 → 古い順 → 易しい順 → 難しい順。次に開いたときは、前回の並べ方で始まります。 |
 | `r` | 今の一覧からランダムに1問選ぶ |
 | `Enter` | `acrun new` と同じように用意して（`abc300/c/` と例題）終わる |
 | `o` | 問題のページをブラウザで開く |
@@ -125,7 +125,7 @@ acrun problems --list --type arc --sort easiest -n 20 --json  # JSON で出す
 acrun problems --random --diff 1200-1599 --unsolved           # 1問だけ選んで URL も出す
 ```
 
-`--diff` は `下限-上限`・`下限-`・`-上限`、`--type` は `abc`・`arc`・`agc`・`other`、`--sort` は `newest`・`oldest`・`easiest`・`hardest`、`-s 言葉` で検索です。
+`--diff` は `下限-上限`・`下限-`・`-上限`、`--type` は `abc`・`arc`・`agc`・`other`、`--sort` は `newest`・`oldest`・`easiest`・`hardest`（付けないときは、前回画面で使った並べ方）、`-s 言葉` で検索です。問題名が韓国語の問題（AtCoder で開かれた韓国の大学のコンテスト）は、`--korean` を付けたときだけ出ます。
 
 **AtCoder Problems に負担をかけない作り。** 問題の一覧・難易度・自分の提出は、有志の無料サービス [AtCoder Problems の API](https://github.com/kenkoooo/AtCoderProblems/blob/master/doc/api.md) から取ります。acrun は取ったものを手元に保存し（`~/.cache/acrun`、macOS は `~/Library/Caches/acrun`、Windows は `%LOCALAPPDATA%\acrun`）、取り直すのは1日に1回まで（`--refresh` で今すぐ取り直す）、取得のあいだは1秒以上あけ、提出は前回より後のものだけを取ります。ネットにつながらないときは、保存してある一覧をその旨を添えて出します。
 
