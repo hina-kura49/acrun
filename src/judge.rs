@@ -94,10 +94,29 @@ fn natural_key(name: &str) -> (String, u64) {
 }
 
 /// Replaces `{file}` and `{dir}` in a configured command. Paths are shell-quoted.
+///
+/// One pass from left to right: a path that contains `{dir}` (a directory named
+/// `x{dir}$(cmd)`) must not be expanded again, or its text would escape the quotes.
 pub fn expand(template: &str, file: &Path, dir: &Path) -> String {
-    template
-        .replace("{file}", &shell_quote(file))
-        .replace("{dir}", &shell_quote(dir))
+    let (file, dir) = (shell_quote(file), shell_quote(dir));
+    let mut out = String::with_capacity(template.len() + file.len() + dir.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        if let Some(after) = tail.strip_prefix("{file}") {
+            out.push_str(&file);
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("{dir}") {
+            out.push_str(&dir);
+            rest = after;
+        } else {
+            out.push('{');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn shell_quote(path: &Path) -> String {
@@ -382,6 +401,37 @@ mod tests {
         let command = expand("{file}", &script, dir.path());
         let result = run_case(&command, dir.path(), case, t, None).unwrap();
         assert_eq!(result.verdict, Verdict::Ac, "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paths_containing_placeholders_are_not_expanded_again() {
+        let dir = Path::new("/t/x{dir}$(touch PWNED)");
+        let cmd = expand("python3 {file} {dir}", &dir.join("main.py"), dir);
+        assert_eq!(
+            cmd,
+            "python3 '/t/x{dir}$(touch PWNED)/main.py' '/t/x{dir}$(touch PWNED)'"
+        );
+        assert_eq!(
+            expand("echo {x} {{dir}}", dir, Path::new("/d")),
+            "echo {x} {/d}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hostile_directory_name_runs_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("x{dir}$(touch PWNED)");
+        fs::create_dir_all(dir.join("tests")).unwrap();
+        fs::write(dir.join("tests/s.in"), "1\n").unwrap();
+        fs::write(dir.join("tests/s.out"), "1\n").unwrap();
+        fs::write(dir.join("main.sh"), "cat\n").unwrap();
+        let case = &collect_cases(&dir).unwrap()[0];
+        let cmd = expand("sh {file}", &dir.join("main.sh"), &dir);
+        let result = run_case(&cmd, &dir, case, Duration::from_secs(5), None).unwrap();
+        assert_eq!(result.verdict, Verdict::Ac);
+        assert!(!dir.join("PWNED").exists() && !root.path().join("PWNED").exists());
     }
 
     #[test]

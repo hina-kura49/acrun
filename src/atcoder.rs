@@ -86,20 +86,26 @@ fn percent_encode(text: &str) -> String {
     out
 }
 
+/// Contest ids, task ids and labels become directory names, URLs and parts of commands,
+/// so only plain ids are accepted (`abc387`, `abc387_a`, `adt_easy_20261002_2`, `A`).
+/// Anything else (`../x`, `/abs`, `a&calc`) comes from a broken or hostile source.
+pub fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// Accepts `abc387`, `https://atcoder.jp/contests/abc387` or any URL under it.
 pub fn parse_contest_id(input: &str) -> Result<String> {
     let input = input.trim().trim_end_matches('/');
-    if let Some(rest) = input.split("/contests/").nth(1) {
-        let id = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        if !id.is_empty() {
-            return Ok(id.to_string());
-        }
-    } else if !input.is_empty()
-        && input
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    {
-        return Ok(input.to_string());
+    let id = match input.split("/contests/").nth(1) {
+        Some(rest) => rest.split(['/', '?', '#']).next().unwrap_or_default(),
+        None => input,
+    };
+    if is_safe_id(id) {
+        return Ok(id.to_string());
     }
     bail!("could not read a contest id from `{input}`")
 }
@@ -109,13 +115,32 @@ pub fn parse_task_url(url: &str) -> Result<(String, String)> {
     let rest = url.split("/contests/").nth(1).unwrap_or_default();
     let mut parts = rest.split(['/', '?', '#']);
     match (parts.next(), parts.next(), parts.next()) {
-        (Some(contest), Some("tasks"), Some(task)) if !contest.is_empty() && !task.is_empty() => {
+        (Some(contest), Some("tasks"), Some(task)) if is_safe_id(contest) && is_safe_id(task) => {
             Ok((contest.to_string(), task.to_string()))
         }
         _ => bail!(
             "`{url}` is not an AtCoder task URL (https://atcoder.jp/contests/<contest>/tasks/<task>)"
         ),
     }
+}
+
+/// AtCoder pages are a few hundred KB; anything far larger is not a task page.
+const MAX_PAGE_BYTES: u64 = 16 << 20;
+
+/// Reads a response body, refusing more than `limit` bytes (a huge or endless
+/// response, or a compressed one that expands to gigabytes).
+pub fn read_body(response: reqwest::blocking::Response, limit: u64) -> Result<String> {
+    use std::io::Read;
+    let url = response.url().to_string();
+    let mut body = Vec::new();
+    response
+        .take(limit + 1)
+        .read_to_end(&mut body)
+        .with_context(|| format!("failed to read {url}"))?;
+    if body.len() as u64 > limit {
+        bail!("{url} sent more than {} MB; giving up", limit >> 20);
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 pub struct Client {
@@ -156,7 +181,7 @@ impl Client {
             };
             bail!("{url} returned {status}{hint}");
         }
-        Ok(response.text()?)
+        read_body(response, MAX_PAGE_BYTES)
     }
 
     pub fn tasks(&self, contest: &str) -> Result<Vec<TaskRef>> {
@@ -211,7 +236,7 @@ pub fn parse_task_list(html: &str, contest: &str) -> Vec<TaskRef> {
             continue;
         };
         let label = text_of(link).trim().to_string();
-        if label.is_empty() || tasks.iter().any(|t: &TaskRef| t.id == id) {
+        if !is_safe_id(&label) || !is_safe_id(id) || tasks.iter().any(|t: &TaskRef| t.id == id) {
             continue;
         }
         tasks.push(TaskRef {
@@ -492,6 +517,34 @@ mod tests {
             tasks[1].url,
             "https://atcoder.jp/contests/abc387/tasks/abc387_b"
         );
+    }
+
+    #[test]
+    fn rejects_ids_that_could_escape_a_directory_or_a_command() {
+        for bad in [
+            "", "..", "../x", "/abs", "a b", "a&calc", "a;b", "a|b", "a{dir}", "あ",
+        ] {
+            assert!(!is_safe_id(bad), "{bad:?}");
+        }
+        for good in [
+            "abc387",
+            "abc387_a",
+            "adt_easy_20261002_2",
+            "A",
+            "Ex",
+            "abc-x",
+        ] {
+            assert!(is_safe_id(good), "{good:?}");
+        }
+        assert!(parse_contest_id("https://atcoder.jp/contests/..%2F/tasks").is_err());
+        assert!(parse_task_url("https://atcoder.jp/contests/abc1/tasks/a&calc").is_err());
+        let html = r#"<table><tbody>
+<tr><td><a href="/contests/abc1/tasks/abc1_a">../../x</a></td></tr>
+<tr><td><a href="/contests/abc1/tasks/abc1_b">B</a></td></tr>
+</tbody></table>"#;
+        let tasks = parse_task_list(html, "abc1");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].label, "B");
     }
 
     #[test]

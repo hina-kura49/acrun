@@ -173,7 +173,7 @@ pub struct TaskMeta {
 
 impl TaskMeta {
     pub fn write(&self, dir: &Path) -> Result<()> {
-        fs::write(dir.join(TASK_META_FILE), toml::to_string(self)?)?;
+        crate::platform::write_file(&dir.join(TASK_META_FILE), toml::to_string(self)?)?;
         Ok(())
     }
 
@@ -186,7 +186,15 @@ impl TaskMeta {
                 path.display()
             )
         })?;
-        toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))
+        let meta: TaskMeta =
+            toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))?;
+        if !crate::atcoder::is_safe_id(&meta.contest) || !crate::atcoder::is_safe_id(&meta.task) {
+            bail!(
+                "{}: `contest` and `task` must be plain ids like abc387 and abc387_a",
+                path.display()
+            );
+        }
+        Ok(meta)
     }
 
     pub fn submit_url(&self) -> String {

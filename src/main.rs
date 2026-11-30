@@ -238,10 +238,24 @@ fn prepare_task(
     let page = client.task_page(&meta.url)?;
     warn_about_layout(&page, &meta.url);
     let tests = dir.join("tests");
+    platform::refuse_symlink(dir)?;
+    platform::refuse_symlink(&tests)?;
     fs::create_dir_all(&tests)?;
+    // Samples of another task fetched into the same directory must not be judged.
+    // Your own cases (`my-1.in`, ...) are kept.
+    for entry in fs::read_dir(&tests)? {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if name.starts_with("sample-") && (name.ends_with(".in") || name.ends_with(".out")) {
+            fs::remove_file(&path)?;
+        }
+    }
     for (i, sample) in page.samples.iter().enumerate() {
-        fs::write(tests.join(format!("sample-{}.in", i + 1)), &sample.input)?;
-        fs::write(tests.join(format!("sample-{}.out", i + 1)), &sample.output)?;
+        platform::write_file(&tests.join(format!("sample-{}.in", i + 1)), &sample.input)?;
+        platform::write_file(&tests.join(format!("sample-{}.out", i + 1)), &sample.output)?;
     }
     TaskMeta {
         time_limit_ms: page.time_limit_ms,
@@ -249,11 +263,11 @@ fn prepare_task(
     }
     .write(dir)?;
     if let Some(statement) = &page.statement {
-        fs::write(dir.join(PROBLEM_FILE), statement)?;
+        platform::write_file(&dir.join(PROBLEM_FILE), statement)?;
     }
     let solution = dir.join(&lang.file);
     if !solution.exists() {
-        fs::write(&solution, config::template_for(lang).unwrap_or_default())?;
+        platform::write_file(&solution, config::template_for(lang).unwrap_or_default())?;
     }
     Ok(page.samples.len())
 }
@@ -441,6 +455,7 @@ fn test(file: Option<PathBuf>, error: Option<f64>, timeout: Option<u64>) -> Resu
 fn show(title: &str, text: &str) {
     const MAX_LINES: usize = 30;
     eprintln!("  {}", paint(&format!("{title}:"), "33"));
+    let text = platform::printable(text);
     let lines: Vec<_> = text.lines().collect();
     for line in lines.iter().take(MAX_LINES) {
         eprintln!("    {line}");
@@ -481,12 +496,7 @@ fn login() -> Result<()> {
     }
     let path = atcoder::session_file();
     fs::create_dir_all(path.parent().context("invalid config dir")?)?;
-    fs::write(&path, value)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    }
+    platform::write_secret(&path, value)?;
     eprintln!("{} {}", paint("saved", "32"), path.display());
     Ok(())
 }
@@ -603,7 +613,10 @@ fn list_line(p: &Problem, color: bool) -> String {
     let status = p.status.mark();
     format!(
         "{:<14} {:<3} {diff}  {status}  {}  {}",
-        p.contest, p.index, p.date, p.title
+        p.contest,
+        p.index,
+        p.date,
+        platform::printable(&p.title)
     )
 }
 
@@ -624,7 +637,7 @@ fn set_up_problem(config: &Config, problem: &Problem, lang: Option<&str>) -> Res
         paint("created", "32"),
         dir.join(&lang.file).display(),
         problem.id,
-        problem.title
+        platform::printable(&problem.title)
     );
     // With the shell function from `acrun shell-init`, the shell moves into the directory.
     match std::env::var_os(CD_FILE_ENV).filter(|f| !f.is_empty()) {

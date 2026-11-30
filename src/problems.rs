@@ -27,6 +27,11 @@ pub const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const REQUEST_GAP: Duration = Duration::from_millis(1100);
 /// The submissions API returns at most this many submissions per request.
 const SUBMISSIONS_PAGE: usize = 500;
+/// The largest resource (merged-problems.json) is about 5 MB today.
+const MAX_RESPONSE_BYTES: u64 = 128 << 20;
+/// 2000 pages of 500 is a million submissions, far more than any user has;
+/// a server that keeps sending full pages is not believed beyond that.
+const MAX_SUBMISSION_PAGES: usize = 2000;
 
 #[derive(Deserialize)]
 struct RawProblem {
@@ -554,6 +559,12 @@ pub fn build(
                 title: p.name.trim().to_string(),
             }
         })
+        // Ids become directories, URLs and commands; drop anything that is not a plain id.
+        .filter(|p| {
+            [&p.id, &p.contest, &p.index]
+                .iter()
+                .all(|s| crate::atcoder::is_safe_id(s))
+        })
         .collect())
 }
 
@@ -697,7 +708,7 @@ impl Api {
         if !status.is_success() {
             bail!("{url} returned {status}");
         }
-        Ok(response.text()?)
+        crate::atcoder::read_body(response, MAX_RESPONSE_BYTES)
     }
 }
 
@@ -804,7 +815,7 @@ fn load_submissions(api: &Api, dir: &Path, user: &str, refresh: bool) -> Result<
         eprintln!("downloading the submissions of {user}...");
     }
     let mut from = next_from_second(&submissions);
-    loop {
+    for _ in 0..MAX_SUBMISSION_PAGES {
         let url = format!(
             "{}/atcoder-api/v3/user/submissions?user={user}&from_second={from}",
             api_base()
@@ -968,6 +979,19 @@ mod tests {
         assert_eq!(ContestType::of("abc"), ContestType::Other);
         assert_eq!(ContestType::of("abcxyz"), ContestType::Other);
         assert_eq!(ContestType::of("practice"), ContestType::Other);
+    }
+
+    #[test]
+    fn drops_problems_with_unsafe_ids() {
+        let problems = r#"[
+            {"id": "abc1_a", "contest_id": "abc1", "problem_index": "A", "name": "ok"},
+            {"id": "x_a", "contest_id": "../../etc", "problem_index": "A", "name": "up"},
+            {"id": "y_a", "contest_id": "y", "problem_index": "/tmp/x", "name": "abs"},
+            {"id": "z&calc", "contest_id": "z", "problem_index": "A", "name": "amp"}
+        ]"#;
+        let built = build(problems, "[]", "{}", "[]", &[]).unwrap();
+        let ids: Vec<_> = built.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["abc1_a"]);
     }
 
     #[test]

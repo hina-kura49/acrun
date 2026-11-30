@@ -264,26 +264,32 @@ fn table(el: ElementRef) -> String {
     out
 }
 
+const MAX_DEPTH: usize = 64;
+
 /// Replaces common TeX in AtCoder's `<var>` with plain text: `1 \leq N \leq 10^{5}` → `1 ≤ N ≤ 10^5`.
 pub fn tex_to_text(tex: &str) -> String {
     let chars: Vec<char> = tex.chars().collect();
     let mut i = 0;
-    let out = convert(&chars, &mut i, false);
+    let out = convert(&chars, &mut i, false, 0);
     collapse(&out)
 }
 
 /// Converts until the end, or until the closing `}` of a group when `in_group`.
-fn convert(chars: &[char], i: &mut usize, in_group: bool) -> String {
+fn convert(chars: &[char], i: &mut usize, in_group: bool, depth: usize) -> String {
     let mut out = String::new();
+    // Deeply nested braces would overflow the stack; past this depth they are ignored.
+    if depth > MAX_DEPTH {
+        return out;
+    }
     while *i < chars.len() {
         let c = chars[*i];
         *i += 1;
         match c {
             '}' if in_group => return out,
-            '{' => out.push_str(&convert(chars, i, true)),
+            '{' => out.push_str(&convert(chars, i, true, depth + 1)),
             '}' => {}
             '^' | '_' => {
-                let arg = argument(chars, i);
+                let arg = argument(chars, i, depth);
                 if arg.chars().all(char::is_alphanumeric) {
                     out.push(c);
                     out.push_str(&arg);
@@ -291,7 +297,7 @@ fn convert(chars: &[char], i: &mut usize, in_group: bool) -> String {
                     out.push_str(&format!("{c}({arg})"));
                 }
             }
-            '\\' => out.push_str(&command(chars, i)),
+            '\\' => out.push_str(&command(chars, i, depth)),
             '~' => out.push(' '),
             _ => out.push(c),
         }
@@ -300,18 +306,18 @@ fn convert(chars: &[char], i: &mut usize, in_group: bool) -> String {
 }
 
 /// One argument: a `{group}`, a `\command`, or a single character.
-fn argument(chars: &[char], i: &mut usize) -> String {
+fn argument(chars: &[char], i: &mut usize, depth: usize) -> String {
     while *i < chars.len() && chars[*i] == ' ' {
         *i += 1;
     }
     match chars.get(*i) {
         Some('{') => {
             *i += 1;
-            convert(chars, i, true)
+            convert(chars, i, true, depth + 1)
         }
         Some('\\') => {
             *i += 1;
-            command(chars, i)
+            command(chars, i, depth)
         }
         Some(&c) => {
             *i += 1;
@@ -321,7 +327,7 @@ fn argument(chars: &[char], i: &mut usize) -> String {
     }
 }
 
-fn command(chars: &[char], i: &mut usize) -> String {
+fn command(chars: &[char], i: &mut usize, depth: usize) -> String {
     let start = *i;
     while *i < chars.len() && chars[*i].is_ascii_alphabetic() {
         *i += 1;
@@ -399,21 +405,21 @@ fn command(chars: &[char], i: &mut usize) -> String {
             return name;
         }
         "frac" | "dfrac" | "tfrac" => {
-            let num = argument(chars, i);
-            let den = argument(chars, i);
+            let num = argument(chars, i, depth);
+            let den = argument(chars, i, depth);
             return format!("{}/{}", wrap(&num), wrap(&den));
         }
-        "sqrt" => return format!("√{}", wrap(&argument(chars, i))),
+        "sqrt" => return format!("√{}", wrap(&argument(chars, i, depth))),
         "binom" => {
-            let n = argument(chars, i);
-            let k = argument(chars, i);
+            let n = argument(chars, i, depth);
+            let k = argument(chars, i, depth);
             return format!("C({n}, {k})");
         }
-        "overline" | "bar" => return format!("{}̄", argument(chars, i)),
+        "overline" | "bar" => return format!("{}̄", argument(chars, i, depth)),
         // Formatting commands: keep the content.
         "mathrm" | "text" | "textrm" | "mathbf" | "textbf" | "mathit" | "texttt" | "mathtt"
         | "mathsf" | "operatorname" | "mathcal" | "mathbb" | "boldsymbol" => {
-            return argument(chars, i);
+            return argument(chars, i, depth);
         }
         // Spacing and sizing commands without content.
         "left" | "right" | "displaystyle" | "textstyle" | "big" | "Big" | "bigg" | "Bigg"
@@ -435,6 +441,15 @@ fn wrap(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn survives_deeply_nested_and_broken_tex() {
+        let deep = "{".repeat(200_000) + "x" + &"}".repeat(200_000);
+        assert_eq!(tex_to_text(&deep), "x");
+        for broken in [r"\frac", r"x^", "}}{", r"\", r"\sqrt", r"\left\{"] {
+            let _ = tex_to_text(broken);
+        }
+    }
 
     #[test]
     fn converts_common_tex() {

@@ -105,7 +105,16 @@ local function open_problem(path)
   if width < 1 then
     width = math.floor(vim.o.columns * width)
   end
-  vim.cmd("rightbelow vertical " .. width .. "split " .. vim.fn.fnameescape(path))
+  -- The statement is text from the problem setter: do not apply `vim:` modelines in it.
+  local modeline = vim.o.modeline
+  vim.o.modeline = false
+  local ok, err = pcall(vim.cmd, "rightbelow vertical " .. width .. "split " .. vim.fn.fnameescape(path))
+  vim.o.modeline = modeline
+  if not ok then
+    vim.notify("acrun: " .. tostring(err), vim.log.levels.ERROR)
+    return
+  end
+  vim.bo.modeline = false
   local win = vim.api.nvim_get_current_win()
   vim.bo.modifiable = false
   vim.bo.readonly = true
