@@ -26,10 +26,62 @@ pub struct Sample {
     pub output: String,
 }
 
+/// How the samples of a page were found. Anything other than `Headings` means
+/// the page no longer looks the way acrun expects.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Strategy {
+    /// `入力例 1` / `Sample Input 1` headings followed by a `<pre>`.
+    Headings,
+    /// `<pre id="pre-sample0">`, ... The ids are added by AtCoder's script in the
+    /// browser, so they show up in pages saved from a browser (or if AtCoder ever
+    /// renders them on the server).
+    SampleIds,
+    /// The blocks AtCoder's script marks as samples (`h3 + pre`, `pre.prettyprint`),
+    /// whatever the headings say.
+    SampleBlocks,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TaskPage {
     pub samples: Vec<Sample>,
     pub time_limit_ms: Option<u64>,
+    /// `None` when no strategy found any sample.
+    pub found_by: Option<Strategy>,
+    /// The page has a task statement or a time limit, so samples were expected.
+    pub looks_like_task: bool,
+}
+
+pub const ISSUES_URL: &str = "https://github.com/hina-kura49/acrun/issues";
+
+/// A link that opens a prefilled issue about a page acrun could not read.
+pub fn layout_change_issue_url(task_url: &str) -> String {
+    let task = task_url
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    let title = format!("AtCoder page layout changed ({task})");
+    let body = format!(
+        "acrun {} could not read the samples of {task_url}",
+        env!("CARGO_PKG_VERSION")
+    );
+    format!(
+        "{ISSUES_URL}/new?labels=atcoder-change&title={}&body={}",
+        percent_encode(&title),
+        percent_encode(&body)
+    )
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// Accepts `abc387`, `https://atcoder.jp/contests/abc387` or any URL under it.
@@ -223,17 +275,43 @@ fn sample_block<'a>(heading: ElementRef<'a>, pre: &Selector) -> Option<ElementRe
     None
 }
 
+type FindSamples = fn(ElementRef) -> Vec<Sample>;
+
 pub fn parse_task_page(html: &str) -> TaskPage {
     let doc = Html::parse_document(html);
-    let lang_ja = selector("span.lang-ja");
-    let h3 = selector("h3");
-    let pre_sel = selector("pre");
+    let statement = doc.select(&selector("#task-statement")).next();
     // Newer pages have both Japanese and English statements; read one of them only.
     let scope = doc
-        .select(&lang_ja)
+        .select(&selector("span.lang-ja"))
         .next()
+        .or(statement)
         .unwrap_or_else(|| doc.root_element());
 
+    let strategies: [(Strategy, FindSamples); 3] = [
+        (Strategy::Headings, samples_by_headings),
+        (Strategy::SampleIds, samples_by_ids),
+        (Strategy::SampleBlocks, samples_by_blocks),
+    ];
+    let (samples, found_by) = strategies
+        .into_iter()
+        .map(|(strategy, find)| (find(scope), strategy))
+        .find(|(samples, _)| !samples.is_empty())
+        .map_or((Vec::new(), None), |(samples, strategy)| {
+            (samples, Some(strategy))
+        });
+
+    let time_limit_ms = parse_time_limit(&text_of(doc.root_element()));
+    TaskPage {
+        samples,
+        time_limit_ms,
+        found_by,
+        looks_like_task: statement.is_some() || time_limit_ms.is_some(),
+    }
+}
+
+fn samples_by_headings(scope: ElementRef) -> Vec<Sample> {
+    let h3 = selector("h3");
+    let pre_sel = selector("pre");
     let mut inputs: Vec<(usize, String)> = Vec::new();
     let mut outputs: Vec<(usize, String)> = Vec::new();
     for heading in scope.select(&h3) {
@@ -253,18 +331,47 @@ pub fn parse_task_page(html: &str) -> TaskPage {
         }
     }
     inputs.sort_by_key(|(n, _)| *n);
-    let samples = inputs
+    inputs
         .into_iter()
         .filter_map(|(n, input)| {
             let output = outputs.iter().find(|(m, _)| *m == n)?.1.clone();
             Some(Sample { input, output })
         })
-        .collect();
+        .collect()
+}
 
-    TaskPage {
-        samples,
-        time_limit_ms: parse_time_limit(&text_of(doc.root_element())),
+fn samples_by_ids(scope: ElementRef) -> Vec<Sample> {
+    pair_blocks(scope.select(&selector(r#"pre[id^="pre-sample"]"#)))
+}
+
+fn samples_by_blocks(scope: ElementRef) -> Vec<Sample> {
+    pair_blocks(scope.select(&selector("h3 + pre, pre.prettyprint")))
+}
+
+/// Pairs sample blocks in page order as input, output, input, output, ...
+/// Input/output format blocks (inside `.io-style` or containing `<var>`) are skipped.
+fn pair_blocks<'a>(blocks: impl Iterator<Item = ElementRef<'a>>) -> Vec<Sample> {
+    let var = selector("var");
+    let texts: Vec<String> = blocks
+        .filter(|pre| !pre.value().classes().any(|c| c == "source-code-for-copy"))
+        .filter(|pre| pre.select(&var).next().is_none())
+        .filter(|pre| {
+            !pre.ancestors()
+                .filter_map(ElementRef::wrap)
+                .any(|a| a.value().classes().any(|c| c == "io-style"))
+        })
+        .map(|pre| normalize_sample(&text_of(pre)))
+        .collect();
+    if !texts.len().is_multiple_of(2) {
+        return Vec::new();
     }
+    texts
+        .chunks(2)
+        .map(|pair| Sample {
+            input: pair[0].clone(),
+            output: pair[1].clone(),
+        })
+        .collect()
 }
 
 /// Reads `実行時間制限: 2 sec` / `Time Limit: 2000 msec` (old pages put a space before the colon).
@@ -292,78 +399,80 @@ fn parse_time_limit(text: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
-    const NEW_TASK: &str = r#"<html><body>
-<p>実行時間制限: 2 sec / メモリ制限: 1024 MiB</p>
-<span class="lang">
-<span class="lang-ja">
-<div class="part"><section><h3>入力</h3><pre><var>A</var> <var>B</var></pre></section></div>
-<div class="part"><section><h3>入力例 1</h3><pre>20 25
-</pre></section></div>
-<div class="part"><section><h3>出力例 1</h3><pre>2025
-</pre><p>説明</p></section></div>
-<div class="part"><section><h3>入力例 2</h3><pre>3 &lt; 4
-</pre></section></div>
-<div class="part"><section><h3>出力例 2</h3><pre>Yes
-</pre></section></div>
-</span>
-<span class="lang-en">
-<div class="part"><section><h3>Sample Input 1</h3><pre>20 25
-</pre></section></div>
-<div class="part"><section><h3>Sample Output 1</h3><pre>2025
-</pre></section></div>
-</span>
-</span></body></html>"#;
+    fn fixture(name: &str) -> String {
+        let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
 
-    const OLD_TASK: &str = r#"<html><body>
-<p>実行時間制限 : 2 sec / メモリ制限 : 64 MB</p>
-<div class="part"><section>
-<h3>入力例 1</h3>
-<pre class="prettyprint linenums">
-15
-10
-</pre>
-</section></div>
-<div class="part">
-<h3>出力例 1</h3>
-<section>
-<pre class="prettyprint linenums">
-5
-</pre>
-<ul><li>15-10=5</li></ul>
-</section>
-</div>
-</body></html>"#;
+    fn sample(input: &str, output: &str) -> Sample {
+        Sample {
+            input: input.into(),
+            output: output.into(),
+        }
+    }
 
     #[test]
-    fn parses_samples_from_bilingual_page_once() {
-        let page = parse_task_page(NEW_TASK);
+    fn parses_new_style_page_once() {
+        let page = parse_task_page(&fixture("new_style.html"));
         assert_eq!(
             page.samples,
-            vec![
-                Sample {
-                    input: "20 25\n".into(),
-                    output: "2025\n".into()
-                },
-                Sample {
-                    input: "3 < 4\n".into(),
-                    output: "Yes\n".into()
-                },
-            ]
+            vec![sample("20 25\n", "2025\n"), sample("3 < 4\n", "Yes\n")]
         );
+        assert_eq!(page.found_by, Some(Strategy::Headings));
+        assert_eq!(page.time_limit_ms, Some(2000));
+        assert!(page.looks_like_task);
+    }
+
+    #[test]
+    fn parses_old_style_page() {
+        let page = parse_task_page(&fixture("old_style.html"));
+        assert_eq!(
+            page.samples,
+            vec![sample("15\n10\n", "5\n"), sample("5\n20\n", "-15\n")]
+        );
+        assert_eq!(page.found_by, Some(Strategy::Headings));
         assert_eq!(page.time_limit_ms, Some(2000));
     }
 
     #[test]
-    fn parses_samples_from_old_page() {
-        let page = parse_task_page(OLD_TASK);
+    fn falls_back_to_sample_ids() {
+        let page = parse_task_page(&fixture("sample_ids.html"));
         assert_eq!(
             page.samples,
-            vec![Sample {
-                input: "15\n10\n".into(),
-                output: "5\n".into()
-            }]
+            vec![sample("3\n1 2 3\n", "6\n"), sample("1\n100\n", "100\n")]
         );
-        assert_eq!(page.time_limit_ms, Some(2000));
+        assert_eq!(page.found_by, Some(Strategy::SampleIds));
+    }
+
+    #[test]
+    fn falls_back_to_sample_blocks() {
+        let page = parse_task_page(&fixture("sample_blocks.html"));
+        assert_eq!(page.samples, vec![sample("abc\n", "cba\n")]);
+        assert_eq!(page.found_by, Some(Strategy::SampleBlocks));
+    }
+
+    #[test]
+    fn reports_a_changed_layout() {
+        let page = parse_task_page(&fixture("layout_changed.html"));
+        assert!(page.samples.is_empty());
+        assert_eq!(page.found_by, None);
+        assert!(page.looks_like_task);
+    }
+
+    #[test]
+    fn tells_other_pages_apart() {
+        let page = parse_task_page("<html><body><h1>Sign In</h1></body></html>");
+        assert!(page.samples.is_empty());
+        assert!(!page.looks_like_task);
+    }
+
+    #[test]
+    fn builds_issue_links() {
+        let url = layout_change_issue_url("https://atcoder.jp/contests/abc387/tasks/abc387_a");
+        assert!(url.starts_with(
+            "https://github.com/hina-kura49/acrun/issues/new?labels=atcoder-change&title=AtCoder%20page%20layout%20changed%20%28abc387_a%29&body="
+        ));
+        assert!(url.contains("https%3A%2F%2Fatcoder.jp%2Fcontests%2Fabc387%2Ftasks%2Fabc387_a"));
     }
 
     #[test]

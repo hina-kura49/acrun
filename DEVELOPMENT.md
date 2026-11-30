@@ -11,6 +11,8 @@
 | `src/platform.rs` | Clipboard and browser helpers for `submit` |
 | `lua/acrun/init.lua` | Neovim plugin |
 | `tests/cli.rs` | End-to-end tests of `acrun test` on a local task directory (no network) |
+| `tests/fixtures/` | Trimmed AtCoder HTML for the parser tests, and `canary.toml` (expected samples for the canary) |
+| `tests/canary.rs` | Live checks against atcoder.jp, `#[ignore]`d so `cargo test` never uses the network |
 | `site/` | Product page, deployed to GitHub Pages by `.github/workflows/pages.yml` |
 | `docs/demo.tape` | [VHS](https://github.com/charmbracelet/vhs) script for the demo recording |
 
@@ -25,6 +27,24 @@ cargo deny check        # licenses, advisories and sources of dependencies
 
 CI runs the first three on Linux, macOS and Windows, and `cargo deny` on Linux.
 Set `ACRUN_CONFIG_DIR` to use a throwaway config directory while trying things out.
+
+## Parsing and the AtCoder canary
+
+`parse_task_page` tries three ways in order and records which one worked (`Strategy`):
+the `入力例 1` / `Sample Input 1` headings, then `pre[id^=pre-sample]` (ids that AtCoder's
+`contest.js` adds in the browser, so only in saved pages), then the blocks that script marks
+as samples (`h3 + pre`, `pre.prettyprint`). Anything but the headings makes `acrun` warn, and
+no samples on a task page prints a prefilled `atcoder-change` issue link.
+
+`.github/workflows/atcoder-canary.yml` runs `cargo test --test canary -- --ignored --test-threads=1`:
+daily against the tasks in `tests/fixtures/canary.toml` (new ABC, old ABC, ARC; samples must match
+exactly and be found by the headings), and weekly against the newest ABC's A (samples must be found).
+A run makes at most 5 requests, 1.5 s apart. On failure it opens an `atcoder-change` issue, or comments
+on the open one; the next passing daily run closes it. Run it by hand with
+`gh workflow run atcoder-canary.yml` (input `check`: `all`, `known` or `latest`).
+
+When AtCoder changes a page: save it, trim it to the structure and sample blocks, add it to
+`tests/fixtures/`, fix the parser, and release a patch version.
 
 ## Releasing
 

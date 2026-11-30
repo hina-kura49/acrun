@@ -154,7 +154,7 @@ require("acrun").setup({
 
 ## 注意
 
-- AtCoder には公開の API がないので、acrun は AtCoder の HTML を読んでいます。AtCoder の画面が変わると、acrun を直すまで取得できなくなることがあります。そのときは issue で知らせてください。
+- AtCoder には公開の API がないので、acrun は AtCoder の HTML を読んでいます。入力例・出力例の見出しが変わっても、別の手がかりでサンプルを探し、確かめるよう警告を出します。それでも見つからないときは「AtCoder の画面が変わったかもしれない」と表示し、記入済みの issue を開くリンクを出します。毎日 AtCoder を確かめる仕組みもあり、画面が変わると [`atcoder-change` の issue](https://github.com/hina-kura49/acrun/issues?q=label%3Aatcoder-change) が自動で立ちます。直った版は `brew upgrade acrun`（またはインストーラの再実行）で入ります。
 - acrun は取得のあいだに間をあけ、`new` と `fetch` を実行したときだけ取りに行きます。AtCoder に負担をかける使い方はしないでください。
 - レーティングの付くコンテストで道具を使う前に、AtCoder のルール（とくに生成 AI と自動化について）を確かめてください。
 
