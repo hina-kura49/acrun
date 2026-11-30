@@ -49,6 +49,8 @@ pub struct TaskPage {
     pub found_by: Option<Strategy>,
     /// The page has a task statement or a time limit, so samples were expected.
     pub looks_like_task: bool,
+    /// The statement as Markdown, written to `problem.md`.
+    pub statement: Option<String>,
 }
 
 pub const ISSUES_URL: &str = "https://github.com/hina-kura49/acrun/issues";
@@ -306,6 +308,7 @@ pub fn parse_task_page(html: &str) -> TaskPage {
         time_limit_ms,
         found_by,
         looks_like_task: statement.is_some() || time_limit_ms.is_some(),
+        statement: crate::statement::to_markdown(html),
     }
 }
 

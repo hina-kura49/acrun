@@ -3,6 +3,7 @@ mod config;
 mod judge;
 mod platform;
 mod problems;
+mod statement;
 mod tui;
 
 use std::fs;
@@ -165,7 +166,10 @@ fn pick_language<'a>(config: &'a Config, name: Option<&str>) -> Result<&'a Langu
     config.language(name.unwrap_or(&config.default_language))
 }
 
-/// Writes the samples, the metadata and (if missing) the solution file into `dir`.
+/// The task statement in Markdown, next to the solution file.
+const PROBLEM_FILE: &str = "problem.md";
+
+/// Writes the samples, the statement, the metadata and (if missing) the solution file into `dir`.
 fn prepare_task(
     client: &atcoder::Client,
     dir: &Path,
@@ -185,6 +189,9 @@ fn prepare_task(
         ..meta
     }
     .write(dir)?;
+    if let Some(statement) = &page.statement {
+        fs::write(dir.join(PROBLEM_FILE), statement)?;
+    }
     let solution = dir.join(&lang.file);
     if !solution.exists() {
         fs::write(&solution, config::template_for(lang).unwrap_or_default())?;

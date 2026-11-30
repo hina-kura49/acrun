@@ -75,8 +75,8 @@ sudo mv acrun-aarch64-apple-darwin/acrun /usr/local/bin/
 
 | コマンド | すること |
 |---|---|
-| `acrun new <コンテスト>` | `<コンテスト>/<問題>/` に解答のファイル・`tests/`・`.acrun.toml` を作る。番号（`abc387`）でも、コンテストの URL でもよい。`-o a,b` で一部の問題だけ、`-l cpp` で言語を選ぶ。 |
-| `acrun fetch <問題の URL>` | 1問の例題を今のフォルダに取ってくる（`-d DIR` で場所を変える）。 |
+| `acrun new <コンテスト>` | `<コンテスト>/<問題>/` に解答のファイル・`tests/`・問題文の `problem.md`・`.acrun.toml` を作る。番号（`abc387`）でも、コンテストの URL でもよい。`-o a,b` で一部の問題だけ、`-l cpp` で言語を選ぶ。 |
+| `acrun fetch <問題の URL>` | 1問の例題と問題文を今のフォルダに取ってくる（`-d DIR` で場所を変える）。 |
 | `acrun test [FILE]`（`t`） | `tests/*.in` を入力にして動かし、`*.out` と比べる。`AC`・`WA`・`RE`・`TLE` を表示。`-e 1e-6` で小数の誤差を認める。 |
 | `acrun submit [FILE]`（`s`） | 解答をクリップボードにコピーし、提出ページを開く。 |
 | `acrun login` / `logout` | `REVEL_SESSION` のクッキーを保存する／消す（下を参照）。 |
@@ -189,6 +189,7 @@ Neovim 0.10 以降が必要です。[lazy.nvim](https://github.com/folke/lazy.nv
 |---|---|
 | `<leader>at` / `:AcrunTest [引数]` | 保存して、下に開いた窓で例題を走らせる。`q` で閉じる。 |
 | `<leader>as` / `:AcrunSubmit` | 保存して、コードをコピーし、提出ページを開く。 |
+| `<leader>ap` / `:AcrunProblem` | 問題文（`problem.md`）を右に出す／隠す。タブで解答のファイルを初めて開いたときは自動で開き、`q` で閉じる。 |
 | `:AcrunNew <コンテスト>` | 今のフォルダで `acrun new` を実行する。 |
 
 設定（書いてあるのは既定の値）:
@@ -196,8 +197,9 @@ Neovim 0.10 以降が必要です。[lazy.nvim](https://github.com/folke/lazy.nv
 ```lua
 require("acrun").setup({
   cmd = "acrun",
-  keymaps = { test = "<leader>at", submit = "<leader>as" }, -- false で無し
+  keymaps = { test = "<leader>at", submit = "<leader>as", problem = "<leader>ap" }, -- false で無し
   split = "botright 15split",
+  problem = { auto_open = true, width = 0.45 }, -- width は画面に対する割合か、桁数
 })
 ```
 

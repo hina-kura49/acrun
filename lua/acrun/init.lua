@@ -1,6 +1,6 @@
 -- Neovim integration for acrun.
 --   require("acrun").setup()
--- Commands: :AcrunTest [args], :AcrunSubmit, :AcrunNew <contest> [args]
+-- Commands: :AcrunTest [args], :AcrunSubmit, :AcrunProblem, :AcrunNew <contest> [args]
 
 local M = {}
 
@@ -11,9 +11,17 @@ local defaults = {
   keymaps = {
     test = "<leader>at",
     submit = "<leader>as",
+    problem = "<leader>ap",
   },
   -- Window used for test output.
   split = "botright 15split",
+  -- The statement (problem.md) shown next to the solution.
+  problem = {
+    -- Open it automatically the first time a solution of a task is shown in a tab page.
+    auto_open = true,
+    -- Width of the statement window: a fraction of the editor width, or columns.
+    width = 0.45,
+  },
 }
 
 M.config = vim.deepcopy(defaults)
@@ -69,6 +77,83 @@ function M.submit()
   end)
 end
 
+--- problem.md of the task the file belongs to, if acrun created one.
+local function problem_path(file)
+  if file == "" then
+    return nil
+  end
+  local dir = vim.fn.fnamemodify(file, ":p:h")
+  local path = dir .. "/problem.md"
+  if vim.fn.filereadable(path) == 1 and vim.fn.filereadable(dir .. "/.acrun.toml") == 1 then
+    return path
+  end
+  return nil
+end
+
+local function problem_window(path)
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win)) == path then
+      return win
+    end
+  end
+  return nil
+end
+
+local function open_problem(path)
+  local from = vim.api.nvim_get_current_win()
+  local width = M.config.problem.width
+  if width < 1 then
+    width = math.floor(vim.o.columns * width)
+  end
+  vim.cmd("rightbelow vertical " .. width .. "split " .. vim.fn.fnameescape(path))
+  local win = vim.api.nvim_get_current_win()
+  vim.bo.modifiable = false
+  vim.bo.readonly = true
+  vim.bo.bufhidden = "wipe"
+  vim.wo[win].wrap = true
+  vim.wo[win].linebreak = true
+  vim.wo[win].number = false
+  vim.wo[win].relativenumber = false
+  vim.wo[win].signcolumn = "no"
+  vim.wo[win].winfixwidth = true
+  vim.keymap.set("n", "q", "<cmd>close<cr>", { buffer = true, nowait = true })
+  vim.api.nvim_set_current_win(from)
+end
+
+--- Shows or hides the statement of the current task next to the solution.
+function M.problem()
+  local path = problem_path(vim.api.nvim_buf_get_name(0))
+  if not path then
+    vim.notify("acrun: no problem.md for this file (fetch it with `acrun new` or `acrun fetch`)", vim.log.levels.WARN)
+    return
+  end
+  local win = problem_window(path)
+  if win then
+    vim.api.nvim_win_close(win, false)
+  else
+    open_problem(path)
+  end
+end
+
+local function auto_open(args)
+  local file = vim.api.nvim_buf_get_name(args.buf)
+  if vim.fn.fnamemodify(file, ":t") == "problem.md" or vim.bo[args.buf].buftype ~= "" then
+    return
+  end
+  local path = problem_path(file)
+  if not path or problem_window(path) then
+    return
+  end
+  -- Open each statement once per tab page, so closing it with q keeps it closed.
+  local shown = vim.t.acrun_problems_shown or {}
+  if shown[path] then
+    return
+  end
+  shown[path] = true
+  vim.t.acrun_problems_shown = shown
+  open_problem(path)
+end
+
 --- Creates the task directories for a contest under the current working directory.
 function M.new(args)
   local cmd = { M.config.cmd, "new" }
@@ -90,6 +175,9 @@ function M.setup(opts)
   vim.api.nvim_create_user_command("AcrunSubmit", function()
     M.submit()
   end, { desc = "acrun: copy the code and open the submit page" })
+  vim.api.nvim_create_user_command("AcrunProblem", function()
+    M.problem()
+  end, { desc = "acrun: show or hide the statement" })
   vim.api.nvim_create_user_command("AcrunNew", function(o)
     M.new(o.fargs)
   end, { nargs = "+", desc = "acrun: create task directories for a contest" })
@@ -102,6 +190,24 @@ function M.setup(opts)
     if keys.submit then
       vim.keymap.set("n", keys.submit, M.submit, { desc = "acrun: submit" })
     end
+    if keys.problem then
+      vim.keymap.set("n", keys.problem, M.problem, { desc = "acrun: statement" })
+    end
+  end
+
+  local group = vim.api.nvim_create_augroup("acrun", { clear = true })
+  if M.config.problem.auto_open then
+    vim.api.nvim_create_autocmd("BufWinEnter", {
+      group = group,
+      callback = function(args)
+        -- Wait until the window layout settles (e.g. when opened from the command line).
+        vim.schedule(function()
+          if vim.api.nvim_buf_is_valid(args.buf) and vim.api.nvim_get_current_buf() == args.buf then
+            auto_open(args)
+          end
+        end)
+      end,
+    })
   end
 end
 
