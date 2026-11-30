@@ -28,6 +28,9 @@ pub struct Config {
     /// Fallback time limit when the task page did not provide one.
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
+    /// Your AtCoder user id, used by `acrun problems` to mark what you solved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atcoder_user: Option<String>,
     pub languages: BTreeMap<String, Language>,
 }
 
@@ -73,6 +76,7 @@ impl Default for Config {
         Config {
             default_language: "python".into(),
             timeout_ms: default_timeout_ms(),
+            atcoder_user: None,
             languages,
         }
     }
@@ -201,6 +205,17 @@ mod tests {
     fn default_config_round_trips_through_toml() {
         let config = Config::default();
         let text = toml::to_string(&config).unwrap();
+        assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn reads_the_atcoder_user() {
+        let config = Config {
+            atcoder_user: Some("kura".into()),
+            ..Config::default()
+        };
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("atcoder_user = \"kura\""));
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
     }
 

@@ -1,0 +1,7 @@
+[
+  {"id": "abc300", "start_epoch_second": 1682769600, "duration_second": 6000, "title": "Sample Beginner Contest 300", "rate_change": " ~ 1999"},
+  {"id": "arc150", "start_epoch_second": 1665316800, "duration_second": 7200, "title": "Sample Regular Contest 150", "rate_change": " ~ 2799"},
+  {"id": "practice", "start_epoch_second": 1400000000, "duration_second": 3153600000, "title": "Practice", "rate_change": "-"},
+  {"id": "adt_all_20240101", "start_epoch_second": 1704100000, "duration_second": 3600, "title": "Sample Daily Training", "rate_change": "-"},
+  {"id": "selection", "start_epoch_second": 0, "duration_second": 0, "title": "Sample Selection", "rate_change": "-"}
+]

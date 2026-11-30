@@ -2,6 +2,8 @@ mod atcoder;
 mod config;
 mod judge;
 mod platform;
+mod problems;
+mod tui;
 
 use std::fs;
 use std::io::IsTerminal;
@@ -15,6 +17,7 @@ use clap::{Parser, Subcommand};
 
 use crate::config::{Config, Language, TaskMeta};
 use crate::judge::Verdict;
+use crate::problems::{ContestType, DiffColor, DiffRange, Filter, Problem, Sort};
 
 /// Fetch AtCoder samples, test your solution locally, and get ready to submit.
 #[derive(Parser)]
@@ -73,6 +76,49 @@ enum Cmd {
     Logout,
     /// Write the default config file and a templates directory
     Init,
+    /// Browse AtCoder problems by difficulty and pick the next one to solve
+    #[command(alias = "p")]
+    Problems(ProblemsArgs),
+}
+
+#[derive(clap::Args)]
+struct ProblemsArgs {
+    /// Your AtCoder user id, to mark solved problems (default: `atcoder_user` in the config)
+    #[arg(long)]
+    user: Option<String>,
+    /// Print the matching problems instead of opening the picker
+    #[arg(long, conflicts_with = "random")]
+    list: bool,
+    /// Print one random problem from the matching ones
+    #[arg(long)]
+    random: bool,
+    /// Print JSON (with --list or --random)
+    #[arg(long)]
+    json: bool,
+    /// Difficulty range, e.g. 800-1200, 2000- or -399
+    #[arg(long, value_name = "MIN-MAX", value_parser = DiffRange::parse, allow_hyphen_values = true)]
+    diff: Option<DiffRange>,
+    /// Only one kind of contest
+    #[arg(long = "type", value_enum, value_name = "TYPE")]
+    kind: Option<ContestType>,
+    /// Hide problems you already solved (needs a user id)
+    #[arg(long)]
+    unsolved: bool,
+    /// Only problems whose id or title contains these words
+    #[arg(long, short = 's')]
+    search: Option<String>,
+    /// Order of the list
+    #[arg(long, value_enum, default_value_t = Sort::Newest)]
+    sort: Sort,
+    /// Print at most this many problems (with --list)
+    #[arg(long, short = 'n')]
+    limit: Option<usize>,
+    /// Download the problem list and your submissions again, even if the cache is recent
+    #[arg(long)]
+    refresh: bool,
+    /// Language for the problem you pick (default: `default_language`)
+    #[arg(short, long)]
+    lang: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -102,6 +148,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Login => login()?,
         Cmd::Logout => logout()?,
         Cmd::Init => init()?,
+        Cmd::Problems(args) => problems(args)?,
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -401,5 +448,116 @@ fn init() -> Result<()> {
     let templates = config::config_dir().join("templates");
     fs::create_dir_all(&templates)?;
     eprintln!("put templates in {} (e.g. main.py)", templates.display());
+    Ok(())
+}
+
+fn problems(args: ProblemsArgs) -> Result<()> {
+    let config = Config::load()?;
+    let user = args.user.clone().or(config.atcoder_user.clone());
+    if args.unsolved && user.is_none() {
+        bail!(
+            "--unsolved needs your AtCoder user id: pass --user <id> or add `atcoder_user = \"<id>\"` to {}",
+            config::config_file().display()
+        );
+    }
+    let interactive = !args.list && !args.random;
+    if interactive && !(std::io::stdout().is_terminal() && std::io::stdin().is_terminal()) {
+        bail!("the problem picker needs a terminal; use --list or --random in scripts");
+    }
+    let loaded = problems::load(user.as_deref(), args.refresh)?;
+    let filter = Filter {
+        query: args.search.clone().unwrap_or_default(),
+        kind: args.kind,
+        diff: args.diff.unwrap_or_default(),
+        unsolved: args.unsolved,
+    };
+
+    if interactive {
+        let outcome = tui::run(loaded.problems, filter, args.sort, user, loaded.notes)?;
+        if let tui::Outcome::Setup(problem) = outcome {
+            set_up_problem(&config, &problem, args.lang.as_deref())?;
+        }
+        return Ok(());
+    }
+
+    for note in &loaded.notes {
+        eprintln!("{} {note}", paint("note:", "33"));
+    }
+    let mut view = problems::select(&loaded.problems, &filter, args.sort);
+    if args.random {
+        if view.is_empty() {
+            bail!("no problem matches these filters");
+        }
+        let pick = view[problems::Rng::from_time().below(view.len())];
+        view = vec![pick];
+    } else if let Some(limit) = args.limit {
+        view.truncate(limit);
+    }
+    let picked: Vec<&Problem> = view.iter().map(|&i| &loaded.problems[i]).collect();
+    if args.json {
+        let text = if args.random {
+            serde_json::to_string_pretty(picked[0])?
+        } else {
+            serde_json::to_string_pretty(&picked)?
+        };
+        println!("{text}");
+        return Ok(());
+    }
+    let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    for p in &picked {
+        println!("{}", list_line(p, color));
+    }
+    if args.random {
+        let p = picked[0];
+        println!("{}", p.url);
+        eprintln!(
+            "set it up with: acrun new {} -o {}",
+            p.contest,
+            p.index.to_lowercase()
+        );
+    } else if picked.is_empty() {
+        eprintln!("no problem matches these filters");
+    }
+    Ok(())
+}
+
+/// One line of `acrun problems --list`: contest, index, difficulty, status, date and title.
+fn list_line(p: &Problem, color: bool) -> String {
+    let diff = p.difficulty.map_or("-".to_string(), |d| d.to_string());
+    let diff = format!("{diff:>5}");
+    let diff = match p.difficulty {
+        Some(d) if color => {
+            let (r, g, b) = DiffColor::of(d).rgb();
+            format!("\x1b[38;2;{r};{g};{b}m{diff}\x1b[0m")
+        }
+        _ => diff,
+    };
+    let status = p.status.mark();
+    format!(
+        "{:<14} {:<3} {diff}  {status}  {}  {}",
+        p.contest, p.index, p.date, p.title
+    )
+}
+
+/// What Enter in the picker does: the same files as `acrun new <contest> -o <task>`.
+fn set_up_problem(config: &Config, problem: &Problem, lang: Option<&str>) -> Result<()> {
+    let lang = pick_language(config, lang)?;
+    let dir = Path::new(&problem.contest).join(problem.index.to_lowercase());
+    let client = atcoder::Client::new()?;
+    let meta = TaskMeta {
+        contest: problem.contest.clone(),
+        task: problem.id.clone(),
+        url: problem.url.clone(),
+        time_limit_ms: None,
+    };
+    let count = prepare_task(&client, &dir, meta, lang)?;
+    eprintln!(
+        "{} {} ({count} samples) for {} {}",
+        paint("created", "32"),
+        dir.join(&lang.file).display(),
+        problem.id,
+        problem.title
+    );
+    eprintln!("next: cd {}", dir.display());
     Ok(())
 }

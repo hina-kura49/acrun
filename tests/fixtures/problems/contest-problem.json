@@ -1,0 +1,12 @@
+[
+  {"contest_id": "abc300", "problem_id": "abc300_a", "problem_index": "A"},
+  {"contest_id": "abc300", "problem_id": "abc300_b", "problem_index": "B"},
+  {"contest_id": "abc300", "problem_id": "abc300_c", "problem_index": "C"},
+  {"contest_id": "adt_all_20240101", "problem_id": "abc300_c", "problem_index": "F"},
+  {"contest_id": "selection", "problem_id": "abc300_c", "problem_index": "SEL3"},
+  {"contest_id": "abc300", "problem_id": "abc300_d", "problem_index": "D"},
+  {"contest_id": "arc150", "problem_id": "arc150_a", "problem_index": "A"},
+  {"contest_id": "arc150", "problem_id": "arc150_b", "problem_index": "B"},
+  {"contest_id": "adt_all_20240101", "problem_id": "arc150_b", "problem_index": "G"},
+  {"contest_id": "practice", "problem_id": "practice_1", "problem_index": "A"}
+]
