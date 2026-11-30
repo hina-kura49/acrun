@@ -81,6 +81,7 @@ sudo mv acrun-aarch64-apple-darwin/acrun /usr/local/bin/
 | `acrun submit [FILE]`（`s`） | 解答をクリップボードにコピーし、提出ページを開く。 |
 | `acrun login` / `logout` | `REVEL_SESSION` のクッキーを保存する／消す（下を参照）。 |
 | `acrun init` | 設定ファイルの見本とテンプレートのフォルダを作る。 |
+| `acrun shell-init <zsh\|bash\|fish>` | `acrun problems` のあとで問題のフォルダに移るための、シェルの関数を出す（下を参照）。 |
 | `acrun problems`（`p`） | 難易度で問題を探して、1問を用意する（[下を参照](#次に解く問題を選ぶ)）。 |
 
 比べ方は AtCoder の採点と同じで、空白で区切った単位（トークン）ごとに比べます。行末の空白や最後の改行の有無は気にしません。手元のインタプリタは遅いことが多いので、`TLE` は問題の制限時間の2倍で判定し、制限時間を超えて正解したものには印を付けます。
@@ -116,6 +117,17 @@ atcoder_user = "自分のID"
 | `?` / `q` | ヘルプ／終わる |
 
 ✓ は AC、✗ は提出したがまだ AC していない問題です。難易度に `?` が付いているものは、解いた人が少ないための推定値です。
+
+**選んだ問題のフォルダに移る。** プログラムは、呼び出したシェルの今いるフォルダを変えられません。そこで acrun には、`Enter` のあとでシェルが自分で移るための小さな関数が付いています。
+
+```sh
+# ~/.zshrc か ~/.bashrc
+eval "$(acrun shell-init zsh)"   # bash なら bash
+# ~/.config/fish/config.fish
+acrun shell-init fish | source
+```
+
+これを入れると、`acrun problems` → `Enter` のあと、そのまま `abc300/c/` にいるので、すぐ `nvim main.py` できます。
 
 スクリプトからは、画面を開かずに同じ絞り込みが使えます。
 
