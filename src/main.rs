@@ -1,0 +1,373 @@
+mod atcoder;
+mod config;
+mod judge;
+mod platform;
+
+use std::fs;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+
+use crate::config::{Config, Language, TaskMeta};
+use crate::judge::Verdict;
+
+/// Fetch AtCoder samples, test your solution locally, and get ready to submit.
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create a directory per task with a solution file and the samples
+    New {
+        /// Contest id (e.g. abc387) or any URL of the contest
+        contest: String,
+        /// Language from the config (default: `default_language`)
+        #[arg(short, long)]
+        lang: Option<String>,
+        /// Only these tasks, by label (e.g. `-o a,b`)
+        #[arg(short, long, value_delimiter = ',')]
+        only: Vec<String>,
+    },
+    /// Fetch the samples of one task into a directory
+    Fetch {
+        /// Task URL (https://atcoder.jp/contests/<contest>/tasks/<task>)
+        url: String,
+        /// Directory to write into (default: current directory)
+        #[arg(short, long)]
+        dir: Option<PathBuf>,
+        #[arg(short, long)]
+        lang: Option<String>,
+    },
+    /// Run the solution against the samples
+    #[command(alias = "t")]
+    Test {
+        /// Solution file (default: the language's file in the current directory)
+        file: Option<PathBuf>,
+        /// Accept numeric answers within this absolute or relative error (e.g. 1e-6)
+        #[arg(short, long)]
+        error: Option<f64>,
+        /// Time limit per sample in milliseconds (default: the task's limit)
+        #[arg(short, long)]
+        timeout: Option<u64>,
+    },
+    /// Copy the solution to the clipboard and open the submit page
+    #[command(alias = "s")]
+    Submit {
+        file: Option<PathBuf>,
+        /// Only open the page, do not copy
+        #[arg(long)]
+        no_copy: bool,
+    },
+    /// Save the REVEL_SESSION cookie from your browser (needed for running contests)
+    Login,
+    /// Remove the saved cookie
+    Logout,
+    /// Write the default config file and a templates directory
+    Init,
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("{} {err:#}", paint("error:", "31"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    match cli.command {
+        Cmd::New {
+            contest,
+            lang,
+            only,
+        } => new(&contest, lang.as_deref(), &only)?,
+        Cmd::Fetch { url, dir, lang } => fetch(&url, dir, lang.as_deref())?,
+        Cmd::Test {
+            file,
+            error,
+            timeout,
+        } => return test(file, error, timeout),
+        Cmd::Submit { file, no_copy } => submit(file, no_copy)?,
+        Cmd::Login => login()?,
+        Cmd::Logout => logout()?,
+        Cmd::Init => init()?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn paint(text: &str, color: &str) -> String {
+    if std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+        format!("\x1b[{color}m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+
+fn pick_language<'a>(config: &'a Config, name: Option<&str>) -> Result<&'a Language> {
+    config.language(name.unwrap_or(&config.default_language))
+}
+
+/// Writes the samples, the metadata and (if missing) the solution file into `dir`.
+fn prepare_task(
+    client: &atcoder::Client,
+    dir: &Path,
+    meta: TaskMeta,
+    lang: &Language,
+) -> Result<usize> {
+    let page = client.task_page(&meta.url)?;
+    let tests = dir.join("tests");
+    fs::create_dir_all(&tests)?;
+    for (i, sample) in page.samples.iter().enumerate() {
+        fs::write(tests.join(format!("sample-{}.in", i + 1)), &sample.input)?;
+        fs::write(tests.join(format!("sample-{}.out", i + 1)), &sample.output)?;
+    }
+    TaskMeta {
+        time_limit_ms: page.time_limit_ms,
+        ..meta
+    }
+    .write(dir)?;
+    let solution = dir.join(&lang.file);
+    if !solution.exists() {
+        fs::write(&solution, config::template_for(lang).unwrap_or_default())?;
+    }
+    Ok(page.samples.len())
+}
+
+fn new(contest: &str, lang: Option<&str>, only: &[String]) -> Result<()> {
+    let config = Config::load()?;
+    let lang = pick_language(&config, lang)?;
+    let contest = atcoder::parse_contest_id(contest)?;
+    let client = atcoder::Client::new()?;
+    let tasks: Vec<_> = client
+        .tasks(&contest)?
+        .into_iter()
+        .filter(|t| only.is_empty() || only.iter().any(|o| o.eq_ignore_ascii_case(&t.label)))
+        .collect();
+    if tasks.is_empty() {
+        bail!("no tasks matched {only:?}");
+    }
+    for (i, task) in tasks.iter().enumerate() {
+        if i > 0 {
+            // Be gentle with AtCoder.
+            thread::sleep(Duration::from_millis(500));
+        }
+        let dir = Path::new(&contest).join(task.label.to_lowercase());
+        let meta = TaskMeta {
+            contest: contest.clone(),
+            task: task.id.clone(),
+            url: task.url.clone(),
+            time_limit_ms: None,
+        };
+        let count = prepare_task(&client, &dir, meta, lang)?;
+        eprintln!(
+            "{} {} ({count} samples)",
+            paint("created", "32"),
+            dir.join(&lang.file).display()
+        );
+    }
+    Ok(())
+}
+
+fn fetch(url: &str, dir: Option<PathBuf>, lang: Option<&str>) -> Result<()> {
+    let config = Config::load()?;
+    let lang = pick_language(&config, lang)?;
+    let (contest, task) = atcoder::parse_task_url(url)?;
+    let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+    let url = format!("{}/contests/{contest}/tasks/{task}", atcoder::BASE_URL);
+    let client = atcoder::Client::new()?;
+    let count = prepare_task(
+        &client,
+        &dir,
+        TaskMeta {
+            contest,
+            task,
+            url,
+            time_limit_ms: None,
+        },
+        lang,
+    )?;
+    eprintln!(
+        "{} {count} samples into {}",
+        paint("fetched", "32"),
+        dir.join("tests").display()
+    );
+    Ok(())
+}
+
+/// Resolves the solution file and its task directory.
+fn locate(config: &Config, file: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> {
+    if let Some(file) = file {
+        let file =
+            fs::canonicalize(&file).with_context(|| format!("{} not found", file.display()))?;
+        let dir = file
+            .parent()
+            .context("file has no parent directory")?
+            .to_path_buf();
+        return Ok((file, dir));
+    }
+    let dir = std::env::current_dir()?;
+    let default = config.languages.get(&config.default_language).into_iter();
+    let found = default
+        .chain(config.languages.values())
+        .map(|l| dir.join(&l.file))
+        .find(|p| p.exists())
+        .context("no solution file found in the current directory; pass it as an argument")?;
+    Ok((found, dir))
+}
+
+fn test(file: Option<PathBuf>, error: Option<f64>, timeout: Option<u64>) -> Result<ExitCode> {
+    let config = Config::load()?;
+    let (file, dir) = locate(&config, file)?;
+    let (_, lang) = config
+        .language_for_file(&file)
+        .with_context(|| format!("no language in the config matches {}", file.display()))?;
+    let meta = TaskMeta::read(&dir).ok();
+    let limit = timeout
+        .or(meta.as_ref().and_then(|m| m.time_limit_ms))
+        .unwrap_or(config.timeout_ms);
+    // Interpreters need some slack locally; report TLE only well above the limit.
+    let timeout = Duration::from_millis(limit * 2);
+
+    if let Some(build) = &lang.build {
+        judge::build(&judge::expand(build, &file, &dir), &dir)?;
+    }
+    let command = judge::expand(&lang.run, &file, &dir);
+    let cases = judge::collect_cases(&dir)?;
+    if cases.is_empty() {
+        bail!("no samples in {}", dir.join("tests").display());
+    }
+
+    let mut passed = 0;
+    for case in &cases {
+        let result = judge::run_case(&command, &dir, case, timeout, error)?;
+        let color = if result.verdict == Verdict::Ac {
+            "32"
+        } else {
+            "31"
+        };
+        let slow = if result.verdict == Verdict::Ac && result.elapsed.as_millis() as u64 > limit {
+            "  (slower than the limit)"
+        } else {
+            ""
+        };
+        eprintln!(
+            "{:<12} {}  {} ms{slow}",
+            case.name,
+            paint(result.verdict.label(), color),
+            result.elapsed.as_millis()
+        );
+        if result.verdict == Verdict::Ac {
+            passed += 1;
+            continue;
+        }
+        show("input", &fs::read_to_string(&case.input)?);
+        if result.verdict == Verdict::Wa {
+            show("expected", &fs::read_to_string(&case.output)?);
+            show("actual", &result.stdout);
+        }
+        if let Some(code) = result.exit_code.filter(|_| result.verdict == Verdict::Re) {
+            eprintln!("  exit code: {code}");
+        }
+        if !result.stderr.trim().is_empty() {
+            show("stderr", &result.stderr);
+        }
+    }
+    let summary = format!("{passed}/{} passed", cases.len());
+    if passed == cases.len() {
+        eprintln!("{}", paint(&summary, "32"));
+        Ok(ExitCode::SUCCESS)
+    } else {
+        eprintln!("{}", paint(&summary, "31"));
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+fn show(title: &str, text: &str) {
+    const MAX_LINES: usize = 30;
+    eprintln!("  {}", paint(&format!("{title}:"), "33"));
+    let lines: Vec<_> = text.lines().collect();
+    for line in lines.iter().take(MAX_LINES) {
+        eprintln!("    {line}");
+    }
+    if lines.len() > MAX_LINES {
+        eprintln!("    ... ({} more lines)", lines.len() - MAX_LINES);
+    }
+}
+
+fn submit(file: Option<PathBuf>, no_copy: bool) -> Result<()> {
+    let config = Config::load()?;
+    let (file, dir) = locate(&config, file)?;
+    let meta = TaskMeta::read(&dir)?;
+    if !no_copy {
+        let code = fs::read_to_string(&file)?;
+        platform::copy_to_clipboard(&code)?;
+        eprintln!(
+            "{} {} to the clipboard",
+            paint("copied", "32"),
+            file.display()
+        );
+    }
+    let url = meta.submit_url();
+    platform::open_in_browser(&url)?;
+    eprintln!("{} {url}", paint("opened", "32"));
+    Ok(())
+}
+
+fn login() -> Result<()> {
+    eprintln!("AtCoder's login page uses a CAPTCHA, so acrun cannot log in with your password.");
+    eprintln!(
+        "Log in with your browser, then copy the value of the `REVEL_SESSION` cookie for atcoder.jp."
+    );
+    let value = rpassword::prompt_password("REVEL_SESSION: ")?;
+    let value = value.trim().trim_start_matches("REVEL_SESSION=");
+    if value.is_empty() {
+        bail!("empty value");
+    }
+    let path = atcoder::session_file();
+    fs::create_dir_all(path.parent().context("invalid config dir")?)?;
+    fs::write(&path, value)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    }
+    eprintln!("{} {}", paint("saved", "32"), path.display());
+    Ok(())
+}
+
+fn logout() -> Result<()> {
+    let path = atcoder::session_file();
+    if path.exists() {
+        fs::remove_file(&path)?;
+        eprintln!("{} {}", paint("removed", "32"), path.display());
+    } else {
+        eprintln!("not logged in");
+    }
+    Ok(())
+}
+
+fn init() -> Result<()> {
+    let path = config::config_file();
+    if path.exists() {
+        eprintln!("{} already exists", path.display());
+    } else {
+        fs::create_dir_all(config::config_dir())?;
+        fs::write(&path, toml::to_string(&Config::default())?)?;
+        eprintln!("{} {}", paint("created", "32"), path.display());
+    }
+    let templates = config::config_dir().join("templates");
+    fs::create_dir_all(&templates)?;
+    eprintln!("put templates in {} (e.g. main.py)", templates.display());
+    Ok(())
+}

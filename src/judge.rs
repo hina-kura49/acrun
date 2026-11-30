@@ -1,0 +1,330 @@
+//! Running a solution against the samples in `tests/` and comparing the output.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use wait_timeout::ChildExt;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Case {
+    pub name: String,
+    pub input: PathBuf,
+    pub output: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Ac,
+    Wa,
+    Re,
+    Tle,
+}
+
+impl Verdict {
+    pub fn label(self) -> &'static str {
+        match self {
+            Verdict::Ac => "AC",
+            Verdict::Wa => "WA",
+            Verdict::Re => "RE",
+            Verdict::Tle => "TLE",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct CaseResult {
+    pub verdict: Verdict,
+    pub elapsed: Duration,
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: Option<i32>,
+}
+
+/// Lists `tests/*.in` that have a matching `.out`, sorted by sample number.
+pub fn collect_cases(dir: &Path) -> Result<Vec<Case>> {
+    let tests = dir.join("tests");
+    let entries = fs::read_dir(&tests).with_context(|| {
+        format!(
+            "{} not found; fetch the samples with `acrun new` or `acrun fetch`",
+            tests.display()
+        )
+    })?;
+    let mut cases = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("in") {
+            continue;
+        }
+        let output = path.with_extension("out");
+        if !output.exists() {
+            continue;
+        }
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_string();
+        cases.push(Case {
+            name,
+            input: path,
+            output,
+        });
+    }
+    cases.sort_by_key(|c| natural_key(&c.name));
+    Ok(cases)
+}
+
+/// Sorts `sample-10` after `sample-2`.
+fn natural_key(name: &str) -> (String, u64) {
+    let digits: String = name
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let prefix = name[..name.len() - digits.len()].to_string();
+    (prefix, digits.parse().unwrap_or(0))
+}
+
+/// Replaces `{file}` and `{dir}` in a configured command. Paths are shell-quoted.
+pub fn expand(template: &str, file: &Path, dir: &Path) -> String {
+    template
+        .replace("{file}", &shell_quote(file))
+        .replace("{dir}", &shell_quote(dir))
+}
+
+fn shell_quote(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if cfg!(windows) {
+        format!("\"{s}\"")
+    } else if s
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c))
+    {
+        s.into_owned()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+pub fn shell(command: &str) -> Command {
+    if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", command]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", command]);
+        c
+    }
+}
+
+/// Runs the build command, failing with its output when it does not succeed.
+pub fn build(command: &str, dir: &Path) -> Result<()> {
+    let status = shell(command)
+        .current_dir(dir)
+        .status()
+        .with_context(|| format!("failed to start `{command}`"))?;
+    if !status.success() {
+        bail!("build failed: `{command}`");
+    }
+    Ok(())
+}
+
+fn read_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+fn kill(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub fn run_case(
+    command: &str,
+    dir: &Path,
+    case: &Case,
+    timeout: Duration,
+    float_error: Option<f64>,
+) -> Result<CaseResult> {
+    let input = fs::read(&case.input)?;
+    let expected = fs::read_to_string(&case.output)?;
+
+    let start = Instant::now();
+    let mut child = shell(command)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("failed to start `{command}`"))?;
+    let mut stdin = child.stdin.take();
+    let writer = thread::spawn(move || {
+        if let Some(stdin) = stdin.as_mut() {
+            let _ = stdin.write_all(&input);
+        }
+    });
+    let stdout = read_pipe(child.stdout.take());
+    let stderr = read_pipe(child.stderr.take());
+
+    let status = match child.wait_timeout(timeout)? {
+        Some(status) => Some(status),
+        None => {
+            kill(&mut child);
+            None
+        }
+    };
+    let elapsed = start.elapsed();
+    let _ = writer.join();
+    let stdout = String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+
+    let (verdict, exit_code) = match status {
+        None => (Verdict::Tle, None),
+        Some(s) if !s.success() => (Verdict::Re, s.code()),
+        Some(s) if outputs_match(&expected, &stdout, float_error) => (Verdict::Ac, s.code()),
+        Some(s) => (Verdict::Wa, s.code()),
+    };
+    Ok(CaseResult {
+        verdict,
+        elapsed,
+        stdout,
+        stderr,
+        exit_code,
+    })
+}
+
+/// Compares token by token (so trailing spaces and the final newline do not matter, like AtCoder's judge).
+/// With `float_error`, numeric tokens may differ by that absolute or relative error.
+pub fn outputs_match(expected: &str, actual: &str, float_error: Option<f64>) -> bool {
+    let lines = |s: &str| -> Vec<Vec<String>> {
+        let mut lines: Vec<Vec<String>> = s
+            .lines()
+            .map(|l| l.split_whitespace().map(str::to_string).collect())
+            .collect();
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        lines
+    };
+    let (expected, actual) = (lines(expected), lines(actual));
+    if expected.len() != actual.len() {
+        return false;
+    }
+    expected.iter().zip(&actual).all(|(e, a)| {
+        e.len() == a.len()
+            && e.iter()
+                .zip(a)
+                .all(|(e, a)| e == a || float_error.is_some_and(|err| floats_close(e, a, err)))
+    })
+}
+
+fn floats_close(expected: &str, actual: &str, error: f64) -> bool {
+    match (expected.parse::<f64>(), actual.parse::<f64>()) {
+        (Ok(e), Ok(a)) => {
+            let diff = (e - a).abs();
+            diff <= error || diff <= error * e.abs()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_trailing_whitespace_and_newlines() {
+        assert!(outputs_match("1 2\n3\n", "1 2 \n3", None));
+        assert!(outputs_match("Yes\n", "Yes\n\n", None));
+        assert!(!outputs_match("1 2\n", "1\n2\n", None));
+        assert!(!outputs_match("Yes\n", "yes\n", None));
+    }
+
+    #[test]
+    fn allows_float_error_only_when_asked() {
+        assert!(!outputs_match("0.333333\n", "0.3333333333\n", None));
+        assert!(outputs_match("0.333333\n", "0.3333333333\n", Some(1e-6)));
+        assert!(!outputs_match("0.33\n", "0.34\n", Some(1e-6)));
+        assert!(outputs_match("1000000000\n", "1000000001\n", Some(1e-6)));
+    }
+
+    #[test]
+    fn sorts_cases_naturally() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests");
+        fs::create_dir(&tests).unwrap();
+        for n in [1, 2, 10] {
+            fs::write(tests.join(format!("sample-{n}.in")), "").unwrap();
+            fs::write(tests.join(format!("sample-{n}.out")), "").unwrap();
+        }
+        fs::write(tests.join("orphan.in"), "").unwrap();
+        let names: Vec<_> = collect_cases(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, ["sample-1", "sample-2", "sample-10"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn judges_ac_wa_re_tle() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests");
+        fs::create_dir(&tests).unwrap();
+        fs::write(tests.join("s.in"), "3\n").unwrap();
+        fs::write(tests.join("s.out"), "3\n").unwrap();
+        let case = &collect_cases(dir.path()).unwrap()[0];
+        let t = Duration::from_millis(500);
+        assert_eq!(
+            run_case("cat", dir.path(), case, t, None).unwrap().verdict,
+            Verdict::Ac
+        );
+        assert_eq!(
+            run_case("echo 4", dir.path(), case, t, None)
+                .unwrap()
+                .verdict,
+            Verdict::Wa
+        );
+        assert_eq!(
+            run_case("exit 1", dir.path(), case, t, None)
+                .unwrap()
+                .verdict,
+            Verdict::Re
+        );
+        assert_eq!(
+            run_case("sleep 5", dir.path(), case, t, None)
+                .unwrap()
+                .verdict,
+            Verdict::Tle
+        );
+    }
+
+    #[test]
+    fn quotes_paths_with_spaces() {
+        let cmd = expand(
+            "python3 {file}",
+            Path::new("/a b/main.py"),
+            Path::new("/a b"),
+        );
+        if cfg!(windows) {
+            assert_eq!(cmd, "python3 \"/a b/main.py\"");
+        } else {
+            assert_eq!(cmd, "python3 '/a b/main.py'");
+        }
+    }
+}
