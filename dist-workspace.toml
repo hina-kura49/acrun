@@ -21,3 +21,7 @@ install-updater = false
 tap = "hina-kura49/homebrew-tap"
 # Publish jobs to run in CI
 publish-jobs = ["homebrew"]
+# Extra jobs after the release is published (adds SHA256SUMS)
+post-announce-jobs = ["./checksums"]
+# release.yml is hand-edited (the path of the checksums job), so do not regenerate it in CI
+allow-dirty = ["ci"]
