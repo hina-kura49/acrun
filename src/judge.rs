@@ -114,17 +114,33 @@ fn shell_quote(path: &Path) -> String {
     }
 }
 
+#[cfg(windows)]
 pub fn shell(command: &str) -> Command {
-    if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", command]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", command]);
-        c
-    }
+    use std::os::windows::process::CommandExt;
+    // Pass the line to cmd as-is: the default argument quoting would turn the
+    // quotes around paths into `\"`, which cmd does not understand.
+    let mut c = Command::new("cmd");
+    c.arg("/C").raw_arg(command);
+    c
 }
+
+#[cfg(not(windows))]
+pub fn shell(command: &str) -> Command {
+    let mut c = Command::new("sh");
+    c.args(["-c", command]);
+    c
+}
+
+/// Puts the solution in its own process group, so that a timeout can stop
+/// everything it started (e.g. `ulimit -s unlimited; ./a.out` runs under a shell).
+#[cfg(unix)]
+fn isolate(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
+#[cfg(not(unix))]
+fn isolate(_command: &mut Command) {}
 
 /// Runs the build command, failing with its output when it does not succeed.
 pub fn build(command: &str, dir: &Path) -> Result<()> {
@@ -149,6 +165,13 @@ fn read_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Ve
 }
 
 fn kill(child: &mut Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: plain syscall; a negative pid targets the group created by `isolate`.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -164,7 +187,9 @@ pub fn run_case(
     let expected = fs::read_to_string(&case.output)?;
 
     let start = Instant::now();
-    let mut child = shell(command)
+    let mut command_line = shell(command);
+    isolate(&mut command_line);
+    let mut child = command_line
         .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -312,6 +337,51 @@ mod tests {
                 .verdict,
             Verdict::Tle
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tle_stops_processes_started_by_the_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests");
+        fs::create_dir(&tests).unwrap();
+        fs::write(tests.join("s.in"), "3\n").unwrap();
+        fs::write(tests.join("s.out"), "3\n").unwrap();
+        let case = &collect_cases(dir.path()).unwrap()[0];
+        let start = Instant::now();
+        let result = run_case(
+            "sleep 5; cat",
+            dir.path(),
+            case,
+            Duration::from_millis(300),
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.verdict, Verdict::Tle);
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn runs_quoted_commands_through_cmd() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests");
+        fs::create_dir(&tests).unwrap();
+        fs::write(tests.join("s.in"), "3\r\n").unwrap();
+        fs::write(tests.join("s.out"), "hello world\n").unwrap();
+        let case = &collect_cases(dir.path()).unwrap()[0];
+        let t = Duration::from_secs(5);
+        let result = run_case("echo \"hello world\"", dir.path(), case, t, None).unwrap();
+        assert_eq!(result.stdout.trim(), "\"hello world\"");
+        let script = dir.path().join("my script.cmd");
+        fs::write(&script, "@echo hello world\r\n").unwrap();
+        let command = expand("{file}", &script, dir.path());
+        let result = run_case(&command, dir.path(), case, t, None).unwrap();
+        assert_eq!(result.verdict, Verdict::Ac, "{result:?}");
     }
 
     #[test]

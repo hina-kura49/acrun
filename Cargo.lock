@@ -4,11 +4,12 @@ version = 4
 
 [[package]]
 name = "acrun"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
  "dirs",
+ "libc",
  "reqwest",
  "rpassword",
  "scraper",
