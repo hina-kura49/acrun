@@ -1,28 +1,24 @@
+<div align="center">
+
+<img src="site/assets/icon.svg" width="96" height="96" alt="acrun のアイコン">
+
 # acrun
 
-[English](README.md)
+**提出ボタンを押す前に、AtCoder の解答を手元で確かめる。**
 
-[AtCoder](https://atcoder.jp) 用の小さなコマンドです。例題を取ってきて、手元でテストし、提出の準備までします。Neovim からも使えます。
+**[製品ページ](https://hina-kura49.github.io/acrun/)** · [ダウンロード](#入れ方) · [使い方](#使い方) · [English](README.md) · 日本語
 
-```console
-$ acrun new abc387
-created abc387/a/main.py (4 samples)
-created abc387/b/main.py (3 samples)
-...
-$ cd abc387/a && vim main.py
-$ acrun test
-sample-1     AC  21 ms
-sample-2     AC  20 ms
-sample-3     WA  22 ms
-  input:
-    45 11
-  expected:
-    3136
-  actual:
-    56
-2/3 passed
-$ acrun submit   # main.py をコピーして提出ページを開く
-```
+</div>
+
+[AtCoder](https://atcoder.jp) 用の小さなコマンドです。コンテストの例題をまとめて取ってきて、1つのコマンドで全部の例題を手元で試し、どの例題がなぜ落ちたかを見せます。全部 AC になったら、コードをコピーして提出ページを開きます。Neovim からも使えます。
+
+<p align="center">
+  <img src="docs/demo.gif" alt="acrun new abc387 で例題を取得し、acrun test で 2 つ AC・2 つ WA と入力・期待する出力・実際の出力を表示、直すと 4 つとも AC、acrun submit でコードをコピーして提出ページを開く" width="900">
+</p>
+
+1. **`acrun new abc387`** — 問題ごとのフォルダに、解答のファイルと全部の例題を用意する。
+2. **`acrun test`** — 全部の例題を走らせて `AC`・`WA`・`RE`・`TLE` を表示。落ちた例題は入力・期待する出力・自分の出力を見せる。
+3. **`acrun submit`** — コードをクリップボードにコピーして提出ページを開く。貼り付けて提出するのは自分。
 
 ## なぜ作ったか
 
@@ -54,10 +50,23 @@ PowerShell（Windows）:
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/hina-kura49/acrun/releases/latest/download/acrun-installer.ps1 | iex"
 ```
 
-[Releases](https://github.com/hina-kura49/acrun/releases) から実行ファイルをダウンロードしても、Cargo で作ってもかまいません。
+ファイルを直接ダウンロードすることもできます。次のリンクは、いつも最新版を指します。
+
+| OS | ファイル |
+|---|---|
+| macOS（Apple シリコン） | [`acrun-aarch64-apple-darwin.tar.xz`](https://github.com/hina-kura49/acrun/releases/latest/download/acrun-aarch64-apple-darwin.tar.xz) |
+| macOS（Intel） | [`acrun-x86_64-apple-darwin.tar.xz`](https://github.com/hina-kura49/acrun/releases/latest/download/acrun-x86_64-apple-darwin.tar.xz) |
+| Linux（x86_64） | [`acrun-x86_64-unknown-linux-gnu.tar.xz`](https://github.com/hina-kura49/acrun/releases/latest/download/acrun-x86_64-unknown-linux-gnu.tar.xz) |
+| Linux（arm64） | [`acrun-aarch64-unknown-linux-gnu.tar.xz`](https://github.com/hina-kura49/acrun/releases/latest/download/acrun-aarch64-unknown-linux-gnu.tar.xz) |
+| Windows（x86_64） | [`acrun-x86_64-pc-windows-msvc.zip`](https://github.com/hina-kura49/acrun/releases/latest/download/acrun-x86_64-pc-windows-msvc.zip) |
+| チェックサム | [`SHA256SUMS`](https://github.com/hina-kura49/acrun/releases/latest/download/SHA256SUMS) |
+
+macOS の実行ファイルは Apple の署名がないので、手でダウンロードすると「開発元を検証できません」と出ることがあります。そのときは一度だけダウンロードの印を外します（Homebrew とスクリプトでは不要）。
 
 ```sh
-cargo install --git https://github.com/hina-kura49/acrun
+tar -xf acrun-aarch64-apple-darwin.tar.xz
+xattr -d com.apple.quarantine acrun-aarch64-apple-darwin/acrun
+sudo mv acrun-aarch64-apple-darwin/acrun /usr/local/bin/
 ```
 
 ## 使い方
@@ -73,7 +82,16 @@ cargo install --git https://github.com/hina-kura49/acrun
 
 比べ方は AtCoder の採点と同じで、空白で区切った単位（トークン）ごとに比べます。行末の空白や最後の改行の有無は気にしません。手元のインタプリタは遅いことが多いので、`TLE` は問題の制限時間の2倍で判定し、制限時間を超えて正解したものには印を付けます。
 
-### 開催中のコンテスト
+`tests/` に `my-1.in` と `my-1.out` を置けば、自分で作ったケースも一緒に試せます。
+
+## こんなときに使う
+
+- **ABC が始まった瞬間。** `acrun new abc432` を打てば、`a/`〜`g/` にテンプレートから作った解答のファイルと全部の例題がそろいます。ファイル作りではなく、A 問題を読むところから始められます。
+- **例題 1 は通ったのに、例題 3 でペナルティを食らいそうなとき。** `acrun test` が全部の例題を試し、落ちたものの入力・期待する出力・自分の出力を見せるので、AtCoder より先に間違いに気づけます。
+- **電車の中で過去問を解くとき。** 終わったコンテストはログイン不要です。`acrun fetch <問題の URL>` を一度実行すれば、あとは何度でも手元で試せます（オフラインでも動きます）。
+- **Neovim から離れたくないとき。** `<leader>at` で保存して結果を下の窓に、`<leader>as` でコードをコピーして提出ページを開きます。
+
+## 開催中のコンテスト
 
 開催中のコンテストの問題は、ログインしないと見られません。AtCoder のログイン画面には画像認証があるので、acrun はパスワードでログインできません。代わりに次のようにします。
 
@@ -140,6 +158,16 @@ require("acrun").setup({
 - acrun は取得のあいだに間をあけ、`new` と `fetch` を実行したときだけ取りに行きます。AtCoder に負担をかける使い方はしないでください。
 - レーティングの付くコンテストで道具を使う前に、AtCoder のルール（とくに生成 AI と自動化について）を確かめてください。
 
+## ソースから作る
+
+新しめの安定版の Rust があれば、次のように入れられます。
+
+```sh
+cargo install --locked --git https://github.com/hina-kura49/acrun
+```
+
+コードの構成・テスト・リリースの手順は [DEVELOPMENT.md](DEVELOPMENT.md)（英語）にあります。
+
 ## ライセンス
 
-[Apache License, Version 2.0](LICENSE-APACHE) と [MIT license](LICENSE-MIT) のどちらかを選んで使えます。
+作者は kura です。[Apache License, Version 2.0](LICENSE-APACHE) と [MIT license](LICENSE-MIT) のどちらかを選んで使えます。
