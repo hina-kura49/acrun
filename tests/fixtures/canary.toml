@@ -1,0 +1,29 @@
+# Expected samples for the AtCoder canary (tests/canary.rs).
+# Only the sample input/output strings, so a parse can be compared exactly.
+
+[[task]]
+url = "https://atcoder.jp/contests/abc387/tasks/abc387_a"
+samples = [
+  ["20 25\n", "2025\n"],
+  ["30 25\n", "3025\n"],
+  ["45 11\n", "3136\n"],
+  ["2025 1111\n", "9834496\n"],
+]
+
+# Old layout: <h3/><section><pre class="prettyprint"/></section>.
+[[task]]
+url = "https://atcoder.jp/contests/abc001/tasks/abc001_1"
+samples = [
+  ["15\n10\n", "5\n"],
+  ["0\n0\n", "0\n"],
+  ["5\n20\n", "-15\n"],
+]
+
+[[task]]
+url = "https://atcoder.jp/contests/arc100/tasks/arc100_a"
+samples = [
+  ["5\n2 2 3 5 5\n", "2\n"],
+  ["9\n1 2 3 4 5 6 7 8 9\n", "0\n"],
+  ["6\n6 5 4 3 2 1\n", "18\n"],
+  ["7\n1 1 1 1 2 3 4\n", "6\n"],
+]

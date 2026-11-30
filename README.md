@@ -176,7 +176,7 @@ Those tools have not been updated for years and break on recent AtCoder changes 
 No more than opening the pages yourself. It only fetches when you run `new` or `fetch`, and waits between requests. `test` never contacts AtCoder.
 
 **Fetching stopped working.**
-AtCoder has no public API, so acrun reads its HTML. If the pages change, please [open an issue](https://github.com/hina-kura49/acrun/issues) with the contest URL.
+AtCoder has no public API, so acrun reads its HTML. If the sample headings change, acrun falls back to other ways of finding the sample blocks and warns you to check them. If it finds no samples at all, it says AtCoder's layout may have changed and prints a link that opens a prefilled issue. A daily check against AtCoder also opens an [`atcoder-change` issue](https://github.com/hina-kura49/acrun/issues?q=label%3Aatcoder-change) when the pages change, so a fix is usually already on its way; `brew upgrade acrun` (or re-running the installer) picks it up.
 
 ## Building from source
 

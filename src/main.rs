@@ -126,6 +126,7 @@ fn prepare_task(
     lang: &Language,
 ) -> Result<usize> {
     let page = client.task_page(&meta.url)?;
+    warn_about_layout(&page, &meta.url);
     let tests = dir.join("tests");
     fs::create_dir_all(&tests)?;
     for (i, sample) in page.samples.iter().enumerate() {
@@ -142,6 +143,37 @@ fn prepare_task(
         fs::write(&solution, config::template_for(lang).unwrap_or_default())?;
     }
     Ok(page.samples.len())
+}
+
+/// Tells the user when the page did not look the way acrun expects.
+fn warn_about_layout(page: &atcoder::TaskPage, url: &str) {
+    let report = || {
+        eprintln!(
+            "  If AtCoder's page layout changed, please report it: {}",
+            atcoder::layout_change_issue_url(url)
+        );
+    };
+    match page.found_by {
+        Some(atcoder::Strategy::Headings) => {}
+        Some(_) => {
+            eprintln!(
+                "{} the sample headings of {url} were not recognized, so the samples were read with a fallback; check them against the page.",
+                paint("warning:", "33")
+            );
+            report();
+        }
+        None if page.looks_like_task => {
+            eprintln!(
+                "{} no samples found on {url}. AtCoder's page layout may have changed (or this task has no samples, e.g. an interactive task).",
+                paint("warning:", "33")
+            );
+            report();
+        }
+        None => eprintln!(
+            "{} {url} does not look like a task page (you may need `acrun login`)",
+            paint("warning:", "33")
+        ),
+    }
 }
 
 fn new(contest: &str, lang: Option<&str>, only: &[String]) -> Result<()> {

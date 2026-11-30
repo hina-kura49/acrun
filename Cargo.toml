@@ -1,6 +1,6 @@
 [package]
 name = "acrun"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "Fetch AtCoder samples, test your solution locally, and get ready to submit"
 license = "MIT OR Apache-2.0"
