@@ -15,6 +15,7 @@ exclude = [".github/", "site/", "docs/"]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"
+ego-tree = "0.11"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "gzip", "rustls"] }
 rpassword = "7.5.5"
