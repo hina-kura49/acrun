@@ -20,6 +20,8 @@
 2. **`acrun test`** — 全部の例題を走らせて `AC`・`WA`・`RE`・`TLE` を表示。落ちた例題は入力・期待する出力・自分の出力を見せる。
 3. **`acrun submit`** — コードをクリップボードにコピーして提出ページを開く。貼り付けて提出するのは自分。
 
+1.1 の新機能: **[`acrun problems`](#次に解く問題を選ぶ)** — 端末の中で AtCoder の全部の問題を難易度つきで眺め、解いた問題を隠し、Enter で次の問題を用意する。
+
 ## なぜ作ったか
 
 [online-judge-tools](https://github.com/online-judge-tools/oj) と [atcoder-cli](https://github.com/Tatamo/atcoder-cli) は何年も更新されておらず、AtCoder の画面が変わるたびに壊れます（ログインの画像認証、メモリ制限の `MiB` 表記、新しい言語名など）。
@@ -79,16 +81,62 @@ sudo mv acrun-aarch64-apple-darwin/acrun /usr/local/bin/
 | `acrun submit [FILE]`（`s`） | 解答をクリップボードにコピーし、提出ページを開く。 |
 | `acrun login` / `logout` | `REVEL_SESSION` のクッキーを保存する／消す（下を参照）。 |
 | `acrun init` | 設定ファイルの見本とテンプレートのフォルダを作る。 |
+| `acrun problems`（`p`） | 難易度で問題を探して、1問を用意する（[下を参照](#次に解く問題を選ぶ)）。 |
 
 比べ方は AtCoder の採点と同じで、空白で区切った単位（トークン）ごとに比べます。行末の空白や最後の改行の有無は気にしません。手元のインタプリタは遅いことが多いので、`TLE` は問題の制限時間の2倍で判定し、制限時間を超えて正解したものには印を付けます。
 
 `tests/` に `my-1.in` と `my-1.out` を置けば、自分で作ったケースも一緒に試せます。
+
+## 次に解く問題を選ぶ
+
+`acrun problems` を実行すると、AtCoder の全部の問題が画面いっぱいの一覧で出ます。難易度は [AtCoder Problems](https://kenkoooo.com/atcoder/) と同じ色分けで、解いた問題には ✓ が付きます。
+絞り込んで、ランダムに1問選ばせて、Enter を押せば、`acrun new` と同じフォルダができて、すぐ `acrun test` できます。
+
+<p align="center">
+  <img src="docs/problems.gif" alt="acrun problems で難易度の色つきの問題一覧が出る。検索し、ABC・緑・未解決に絞り、ランダムに1問選び、Enter で abc301/d に main.py と3つの例題ができる" width="900">
+</p>
+
+解いた問題に印を付けるため、最初に一度だけ自分の AtCoder の ID を教えます。`~/.config/acrun/config.toml` に次の1行を足します（その場だけなら `--user <ID>`）。
+
+```toml
+atcoder_user = "自分のID"
+```
+
+| キー | すること |
+|---|---|
+| `↑` `↓` / `j` `k` | 上下に動く（`PgUp` `PgDn`、先頭と末尾は `g` `G`） |
+| `/` | 題名か ID で検索（`abc300 c` のようにも書ける） |
+| `t` | コンテストの種類: 全部 → ABC → ARC → AGC → その他 |
+| `d` / `D` | 難易度の色: 指定なし → 灰 → 茶 → … → 赤（`D` で戻る） |
+| `u` | まだ解いていない問題だけ |
+| `s` | 並べ方: 新しい順 → 古い順 → 易しい順 → 難しい順 |
+| `r` | 今の一覧からランダムに1問選ぶ |
+| `Enter` | `acrun new` と同じように用意して（`abc300/c/` と例題）終わる |
+| `o` | 問題のページをブラウザで開く |
+| `?` / `q` | ヘルプ／終わる |
+
+✓ は AC、✗ は提出したがまだ AC していない問題です。難易度に `?` が付いているものは、解いた人が少ないための推定値です。
+
+スクリプトからは、画面を開かずに同じ絞り込みが使えます。
+
+```sh
+acrun problems --list --type abc --diff 800-1199 --unsolved   # 表で出す
+acrun problems --list --type arc --sort easiest -n 20 --json  # JSON で出す
+acrun problems --random --diff 1200-1599 --unsolved           # 1問だけ選んで URL も出す
+```
+
+`--diff` は `下限-上限`・`下限-`・`-上限`、`--type` は `abc`・`arc`・`agc`・`other`、`--sort` は `newest`・`oldest`・`easiest`・`hardest`、`-s 言葉` で検索です。
+
+**AtCoder Problems に負担をかけない作り。** 問題の一覧・難易度・自分の提出は、有志の無料サービス [AtCoder Problems の API](https://github.com/kenkoooo/AtCoderProblems/blob/master/doc/api.md) から取ります。acrun は取ったものを手元に保存し（`~/.cache/acrun`、macOS は `~/Library/Caches/acrun`、Windows は `%LOCALAPPDATA%\acrun`）、取り直すのは1日に1回まで（`--refresh` で今すぐ取り直す）、取得のあいだは1秒以上あけ、提出は前回より後のものだけを取ります。ネットにつながらないときは、保存してある一覧をその旨を添えて出します。
+
+問題文をまとめて取ることはしません。AtCoder から取るのは Enter を押した1問のページだけで、`acrun new` と同じです。
 
 ## こんなときに使う
 
 - **ABC が始まった瞬間。** `acrun new abc432` を打てば、`a/`〜`g/` にテンプレートから作った解答のファイルと全部の例題がそろいます。ファイル作りではなく、A 問題を読むところから始められます。
 - **例題 1 は通ったのに、例題 3 でペナルティを食らいそうなとき。** `acrun test` が全部の例題を試し、落ちたものの入力・期待する出力・自分の出力を見せるので、AtCoder より先に間違いに気づけます。
 - **電車の中で過去問を解くとき。** 終わったコンテストはログイン不要です。`acrun fetch <問題の URL>` を一度実行すれば、あとは何度でも手元で試せます（オフラインでも動きます）。
+- **「今日は何を解こう」と迷うとき。** `acrun problems` で、`t` で ABC、`d` で緑まで、`u` で未解決、`r` でランダム、Enter。迷い終わる前にフォルダができています。
 - **Neovim から離れたくないとき。** `<leader>at` で保存して結果を下の窓に、`<leader>as` でコードをコピーして提出ページを開きます。
 
 ## 開催中のコンテスト
@@ -108,6 +156,7 @@ sudo mv acrun-aarch64-apple-darwin/acrun /usr/local/bin/
 ```toml
 default_language = "python"
 timeout_ms = 2000            # 問題のページに制限時間がないときに使う
+atcoder_user = "自分のID"    # なくてもよい。acrun problems の ✓ に使う
 
 [languages.python]
 file = "main.py"
@@ -155,7 +204,7 @@ require("acrun").setup({
 ## 注意
 
 - AtCoder には公開の API がないので、acrun は AtCoder の HTML を読んでいます。入力例・出力例の見出しが変わっても、別の手がかりでサンプルを探し、確かめるよう警告を出します。それでも見つからないときは「AtCoder の画面が変わったかもしれない」と表示し、記入済みの issue を開くリンクを出します。毎日 AtCoder を確かめる仕組みもあり、画面が変わると [`atcoder-change` の issue](https://github.com/hina-kura49/acrun/issues?q=label%3Aatcoder-change) が自動で立ちます。直った版は `brew upgrade acrun`（またはインストーラの再実行）で入ります。
-- acrun は取得のあいだに間をあけ、`new` と `fetch` を実行したときだけ取りに行きます。AtCoder に負担をかける使い方はしないでください。
+- acrun は取得のあいだに間をあけ、`new` と `fetch`（と `acrun problems` で Enter を押したとき）だけ AtCoder に取りに行きます。`acrun problems` の一覧は AtCoder ではなく AtCoder Problems から取り、1日は保存したものを使います。AtCoder に負担をかける使い方はしないでください。
 - レーティングの付くコンテストで道具を使う前に、AtCoder のルール（とくに生成 AI と自動化について）を確かめてください。
 
 ## ソースから作る
@@ -171,3 +220,5 @@ cargo install --locked --git https://github.com/hina-kura49/acrun
 ## ライセンス
 
 作者は kura です。[Apache License, Version 2.0](LICENSE-APACHE) と [MIT license](LICENSE-MIT) のどちらかを選んで使えます。
+
+`acrun problems` の問題の一覧と難易度は、kenkoooo さんの [AtCoder Problems](https://github.com/kenkoooo/AtCoderProblems)（MIT）から取っています。acrun は AtCoder Problems とは関係のない個人の道具です。

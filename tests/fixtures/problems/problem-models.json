@@ -1,0 +1,9 @@
+{
+  "abc300_a": {"slope": -0.0007, "intercept": 5.8, "variance": 0.9, "difficulty": -500, "discrimination": 0.0044, "irt_loglikelihood": -260.5, "irt_users": 4554, "is_experimental": false},
+  "abc300_b": {"difficulty": 300, "discrimination": 0.0044, "is_experimental": false},
+  "abc300_c": {"difficulty": 812, "is_experimental": false},
+  "abc300_d": {"difficulty": 1450, "is_experimental": false},
+  "arc150_a": {"difficulty": 1000, "is_experimental": true},
+  "arc150_b": {"difficulty": 2100, "is_experimental": false},
+  "arc999_z": {"slope": -0.001}
+}

@@ -1,0 +1,6 @@
+[
+  {"id": 101, "epoch_second": 1682770000, "problem_id": "abc300_a", "contest_id": "abc300", "user_id": "sample_user", "language": "Python (CPython 3.11.4)", "point": 100.0, "length": 60, "result": "AC", "execution_time": 10},
+  {"id": 102, "epoch_second": 1682770500, "problem_id": "abc300_c", "contest_id": "abc300", "user_id": "sample_user", "language": "Python (CPython 3.11.4)", "point": 0.0, "length": 300, "result": "WA", "execution_time": 20},
+  {"id": 103, "epoch_second": 1682770900, "problem_id": "abc300_c", "contest_id": "abc300", "user_id": "sample_user", "language": "Python (CPython 3.11.4)", "point": 300.0, "length": 320, "result": "AC", "execution_time": 22},
+  {"id": 104, "epoch_second": 1682771500, "problem_id": "abc300_d", "contest_id": "abc300", "user_id": "sample_user", "language": "Python (CPython 3.11.4)", "point": 0.0, "length": 500, "result": "TLE", "execution_time": 2205}
+]

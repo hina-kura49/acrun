@@ -4,17 +4,20 @@
 
 | Path | What it is |
 |---|---|
-| `src/main.rs` | Command-line interface (clap) and the `new` / `fetch` / `test` / `submit` / `login` / `init` commands |
+| `src/main.rs` | Command-line interface (clap) and the `new` / `fetch` / `test` / `submit` / `login` / `init` / `problems` commands |
 | `src/atcoder.rs` | Fetching and parsing AtCoder pages (task list, samples, time limit). AtCoder has no public API, so this reads HTML |
 | `src/judge.rs` | Running a solution against `tests/*.in`, timeouts, and AtCoder-style output comparison |
+| `src/problems.rs` | `acrun problems`: the AtCoder Problems API, the disk cache, filtering, sorting and difficulty colors |
+| `src/tui.rs` | The full-screen picker of `acrun problems` (ratatui + crossterm) |
 | `src/config.rs` | `~/.config/acrun/config.toml` and the per-task `.acrun.toml` |
 | `src/platform.rs` | Clipboard and browser helpers for `submit` |
 | `lua/acrun/init.lua` | Neovim plugin |
 | `tests/cli.rs` | End-to-end tests of `acrun test` on a local task directory (no network) |
-| `tests/fixtures/` | Trimmed AtCoder HTML for the parser tests, and `canary.toml` (expected samples for the canary) |
+| `tests/fixtures/` | Trimmed AtCoder HTML for the parser tests, `canary.toml` (expected samples for the canary), and `problems/` (tiny hand-made AtCoder Problems responses) |
 | `tests/canary.rs` | Live checks against atcoder.jp, `#[ignore]`d so `cargo test` never uses the network |
 | `site/` | Product page, deployed to GitHub Pages by `.github/workflows/pages.yml` |
 | `docs/demo.tape` | [VHS](https://github.com/charmbracelet/vhs) script for the demo recording |
+| `docs/problems.tape`, `docs/problems-demo.py` | VHS script for the `acrun problems` recording, and the script that prepares its cache |
 
 ## Checks
 
@@ -26,7 +29,15 @@ cargo deny check        # licenses, advisories and sources of dependencies
 ```
 
 CI runs the first three on Linux, macOS and Windows, and `cargo deny` on Linux.
-Set `ACRUN_CONFIG_DIR` to use a throwaway config directory while trying things out.
+Set `ACRUN_CONFIG_DIR` (and `ACRUN_CACHE_DIR` for `acrun problems`) to use throwaway directories while trying things out.
+
+## `acrun problems` and the AtCoder Problems API
+
+The [API](https://github.com/kenkoooo/AtCoderProblems/blob/master/doc/api.md) is a free community service that asks clients not to hit it often. `src/problems.rs` keeps it that way:
+`merged-problems.json`, `contests.json`, `problem-models.json` and `contest-problem.json` are cached in the platform cache directory and downloaded again only when older than a day (`--refresh` forces it);
+submissions are cached per user and fetched from the newest cached second (`from_second`), 500 per request; requests are more than a second apart and stop after the first failure, falling back to the cache.
+`merged-problems.json` often names the training contest that reused a problem, so the contest of a problem is taken from `contest-problem.json` (the contest its id is named after, else the earliest).
+Never add bulk downloads of problem statements; only the problem picked with Enter is fetched from AtCoder. Tests use the hand-made files in `tests/fixtures/problems/` only.
 
 ## Parsing and the AtCoder canary
 
@@ -70,4 +81,16 @@ printf '#!/bin/sh\nexit 0\n' > /tmp/acrun-demo/bin/open && chmod +x /tmp/acrun-d
 ACRUN_BIN=/tmp/acrun-demo/bin ACRUN_DEMO=/tmp/acrun-demo vhs docs/demo.tape
 ffmpeg -ss 0.6 -i docs/demo.mp4 -vf "fps=12,scale=1000:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=none" docs/demo.gif
 mv docs/demo.mp4 site/assets/demo.mp4
+```
+
+The `acrun problems` recording uses a real problem list and a made-up user `you`:
+
+```sh
+cargo build --release
+mkdir -p /tmp/acrun-pdemo/bin && cp target/release/acrun /tmp/acrun-pdemo/bin/
+python3 docs/problems-demo.py /tmp/acrun-pdemo
+ACRUN_BIN=/tmp/acrun-pdemo/bin ACRUN_DEMO=/tmp/acrun-pdemo vhs docs/problems.tape
+ffmpeg -ss 0.5 -i docs/problems.mp4 -vf "fps=12,scale=1000:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64[p];[b][p]paletteuse=dither=none" docs/problems.gif
+ffmpeg -ss 15 -i docs/problems.mp4 -frames:v 1 -q:v 6 site/assets/problems-poster.jpg
+ffmpeg -i docs/problems.mp4 -c:v libx264 -crf 30 -preset slow -pix_fmt yuv420p -movflags +faststart -an site/assets/problems.mp4
 ```

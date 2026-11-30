@@ -257,6 +257,19 @@ section.alt { background: var(--bg-2); border-top: 1px solid var(--line); border
 @media (max-width: 980px) { #how .steps { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 640px) { .demo-steps { grid-template-columns: minmax(0, 1fr); } .demo { margin-top: 32px; } }
 
+/* acrun problems */
+.feature-wide { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 32px; align-items: center; padding: 22px; }
+.feature-wide .video-frame { aspect-ratio: 16 / 10; background: #0d1117; border-color: #1e293b; box-shadow: none; }
+.howto { margin: 0; padding-left: 1.3em; display: grid; gap: 12px; font-size: 15.5px; }
+.howto b { color: var(--ink); }
+.feature-text .sub { margin-top: 16px; font-size: 14px; color: var(--muted); }
+kbd {
+  display: inline-block; min-width: 1.6em; padding: .05em .4em; text-align: center;
+  background: #fff; border: 1px solid #cbd5e1; border-bottom-width: 2px; border-radius: 6px;
+  color: var(--ink); font-size: .85em; line-height: 1.4;
+}
+@media (max-width: 980px) { .feature-wide { grid-template-columns: minmax(0, 1fr); } }
+
 /* Responsive */
 @media (max-width: 980px) {
   .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 36px; }

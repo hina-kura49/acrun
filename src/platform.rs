@@ -1,4 +1,4 @@
-//! Clipboard and browser helpers used by `acrun submit`.
+//! Clipboard and browser helpers used by `acrun submit` and `acrun problems`.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -45,13 +45,25 @@ pub fn copy_to_clipboard(text: &str) -> Result<()> {
 }
 
 pub fn open_in_browser(url: &str) -> Result<()> {
-    let status = if cfg!(target_os = "macos") {
-        Command::new("open").arg(url).status()
+    let mut command = if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
     } else if cfg!(windows) {
-        Command::new("cmd").args(["/C", "start", "", url]).status()
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
     } else {
-        Command::new("xdg-open").arg(url).status()
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
     };
+    // Keep the browser's own messages from drawing over `acrun problems`.
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
     match status {
         Ok(s) if s.success() => Ok(()),
         _ => bail!("could not open a browser; open this URL yourself: {url}"),
