@@ -71,6 +71,30 @@ Asset names do not contain the version, so `https://github.com/hina-kura49/acrun
 
 Publishing to crates.io is not automated. When wanted: `cargo publish --dry-run`, then `cargo publish`.
 
+### macOS signing and notarization (not enabled yet)
+
+The macOS binaries are unsigned. Unlike the other repositories, this one does not get an optional signing
+step yet, because `dist build` compiles **and archives** in one step: a signature has to be added inside
+dist, not after it, and dist does not notarize.
+
+Why it is low priority: the shell installer and Homebrew do not set the quarantine flag, so Gatekeeper never
+blocks those installs. Only a `.tar.xz` downloaded with a browser and unpacked by hand is affected
+(`xattr -d com.apple.quarantine acrun` works around it).
+
+When it is wanted, after the Developer ID certificate exists:
+
+1. Turn on dist's built-in signing: `macos-sign = true` in `dist-workspace.toml`, run `dist generate` and
+   re-apply the hand edit above. dist then signs the macOS binaries in `build-local-artifacts` with the
+   certificate from the `CODESIGN_CERTIFICATE` (base64 .p12), `CODESIGN_CERTIFICATE_PASSWORD` and
+   `CODESIGN_IDENTITY` secrets, and `CODESIGN_OPTIONS=runtime` for the hardened runtime (check the dist docs
+   for the current names). The same .p12 as `MACOS_CERT_P12_BASE64` in the other repositories can be used.
+   Confirm first that a build without those secrets still succeeds, so releases don't break.
+2. Notarize after the release: a small job (like `checksums.yml`) downloads the two macOS archives,
+   unpacks the binaries, zips them and runs `xcrun notarytool submit --wait` with the App Store Connect API
+   key (`NOTARY_KEY_ID`, `NOTARY_ISSUER_ID`, `NOTARY_KEY_P8_BASE64`). Notarization is recorded by the
+   binary's hash, so the published archives do not need to change. A bare binary cannot be stapled.
+3. Check: `codesign -dv --verbose=2 acrun` (Developer ID, `runtime` flag) and `spctl -a -vv -t install acrun`.
+
 ## Recording the demo
 
 ```sh
