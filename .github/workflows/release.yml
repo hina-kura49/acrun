@@ -139,11 +139,77 @@ jobs:
       - name: Install dependencies
         run: |
           ${{ matrix.packages_install }}
+      # Hand-edited: macOS signing (dist-workspace.toml has `macos-sign = true`).
+      # dist signs the macOS binaries during `dist build` only when the CODESIGN_* variables are set.
+      # They are exported here only when the signing secrets exist, so without them the binaries stay
+      # unsigned, exactly as before. The secret names match the other hina-kura49 repositories:
+      #   MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD     Developer ID Application certificate (.p12)
+      #   NOTARY_KEY_ID, NOTARY_ISSUER_ID, NOTARY_KEY_P8_BASE64   App Store Connect API key (notarytool)
+      - name: Configure macOS signing
+        if: ${{ runner.os == 'macOS' }}
+        shell: bash
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_CERT_P12_BASE64" ] || [ -z "$MACOS_CERT_PASSWORD" ]; then
+            echo "::warning::MACOS_CERT_* secrets missing: the macOS binaries stay unsigned"
+            exit 0
+          fi
+          # dist makes its own keychain the default one, so codesign builds the certificate chain from that
+          # keychain and the System keychain. GitHub's macOS images ship the Developer ID G2 intermediate
+          # there; add it if an image ever doesn't (codesign then fails with errSecInternalComponent).
+          if ! security find-certificate -c "Developer ID Certification Authority" /Library/Keychains/System.keychain >/dev/null 2>&1; then
+            curl -fsSL https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer -o "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+            sudo security add-certificates -k /Library/Keychains/System.keychain "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          fi
+          cert="$(printf '%s' "$MACOS_CERT_P12_BASE64" | tr -d ' \r\n')"
+          echo "::add-mask::$cert"
+          delim="EOF_$(uuidgen)"
+          {
+            echo "CODESIGN_IDENTITY=Developer ID Application: HINATA KURASHINA (7ZWKBZ43KR)"
+            echo "CODESIGN_OPTIONS=runtime"
+            echo "CODESIGN_CERTIFICATE=$cert"
+            echo "CODESIGN_CERTIFICATE_PASSWORD<<$delim"
+            printf '%s\n' "$MACOS_CERT_PASSWORD"
+            echo "$delim"
+          } >> "$GITHUB_ENV"
       - name: Build artifacts
         run: |
           # Actually do builds and make zips and whatnot
           dist build ${{ needs.plan.outputs.tag-flag }} --print=linkage --output-format=json ${{ matrix.dist_args }} > dist-manifest.json
           echo "dist ran successfully"
+      # Hand-edited: check the signature dist made and notarize the binary. A bare binary can't be
+      # stapled: notarizing a zip of it registers the ticket by the binary's hash, which Gatekeeper
+      # looks up online, so the archive dist built is shipped unchanged.
+      - name: Verify and notarize the macOS binary
+        if: ${{ runner.os == 'macOS' && env.CODESIGN_IDENTITY != '' }}
+        shell: bash
+        env:
+          TARGETS: ${{ join(matrix.targets, ' ') }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          for target in $TARGETS; do
+            dir="$RUNNER_TEMP/notarize-$target"
+            mkdir -p "$dir"
+            tar -xJf "target/distrib/acrun-$target.tar.xz" -C "$dir"
+            bin="$(find "$dir" -type f -name acrun | head -n 1)"
+            codesign --verify --strict --verbose=2 "$bin"
+            info="$(codesign -dv --verbose=2 "$bin" 2>&1)"
+            echo "$info" | grep -E "Authority|TeamIdentifier|Timestamp|flags"
+            echo "$info" | grep -q "^Authority=Developer ID Application" || { echo "::error::$target: not signed with Developer ID"; exit 1; }
+            echo "$info" | grep -q "^Timestamp=" || { echo "::error::$target: no secure timestamp"; exit 1; }
+            echo "$info" | grep -q "flags=.*runtime" || { echo "::error::$target: hardened runtime is off"; exit 1; }
+            if [ -n "$NOTARY_KEY_ID" ] && [ -n "$NOTARY_ISSUER_ID" ] && [ -n "$NOTARY_KEY_P8_BASE64" ]; then
+              ditto -c -k "$bin" "$dir/acrun.zip"
+              ./scripts/signing/notarize.sh "$dir/acrun.zip"
+            else
+              echo "::warning::NOTARY_* secrets missing: $target is signed, not notarized"
+            fi
+          done
       - id: cargo-dist
         name: Post-build
         # We force bash here just because github makes it really hard to get values up
