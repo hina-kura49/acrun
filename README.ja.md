@@ -63,11 +63,10 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/hina-kura49/acrun/
 | Windows（x86_64） | [`acrun-x86_64-pc-windows-msvc.zip`](https://github.com/hina-kura49/acrun/releases/latest/download/acrun-x86_64-pc-windows-msvc.zip) |
 | チェックサム | [`SHA256SUMS`](https://github.com/hina-kura49/acrun/releases/latest/download/SHA256SUMS) |
 
-macOS の実行ファイルは Apple の署名がないので、手でダウンロードすると「開発元を検証できません」と出ることがあります。そのときは一度だけダウンロードの印を外します（Homebrew とスクリプトでは不要）。
+macOS の実行ファイルは Developer ID で署名し、Apple の公証（Apple による安全確認）を受けています。手でダウンロードしたときは、展開して PATH の通ったフォルダに移します。
 
 ```sh
 tar -xf acrun-aarch64-apple-darwin.tar.xz
-xattr -d com.apple.quarantine acrun-aarch64-apple-darwin/acrun
 sudo mv acrun-aarch64-apple-darwin/acrun /usr/local/bin/
 ```
 

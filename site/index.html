@@ -270,11 +270,9 @@
           </table>
           <div class="note">
             <h3>Downloaded the macOS file by hand?</h3>
-            <p>The binary is not signed by Apple, so macOS may say it "cannot be verified". After unpacking, remove the download mark once and move it onto your PATH:</p>
+            <p>The binary is signed with a Developer ID and notarized by Apple. Unpack it and move it onto your PATH:</p>
             <div class="code single"><pre><code>tar -xf acrun-aarch64-apple-darwin.tar.xz
-xattr -d com.apple.quarantine acrun-aarch64-apple-darwin/acrun
 sudo mv acrun-aarch64-apple-darwin/acrun /usr/local/bin/</code></pre><button class="copy" type="button">Copy</button></div>
-            <p>Homebrew and the install script do not need this.</p>
           </div>
         </div>
       </div>
