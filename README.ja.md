@@ -77,7 +77,7 @@ sudo mv acrun-aarch64-apple-darwin/acrun /usr/local/bin/
 |---|---|
 | `acrun new <コンテスト>` | `<コンテスト>/<問題>/` に解答のファイル・`tests/`・問題文の `problem.md`・`.acrun.toml` を作る。番号（`abc387`）でも、コンテストの URL でもよい。`-o a,b` で一部の問題だけ、`-l cpp` で言語を選ぶ。 |
 | `acrun fetch <問題の URL>` | 1問の例題と問題文を今のフォルダに取ってくる（`-d DIR` で場所を変える）。 |
-| `acrun test [FILE]`（`t`） | `tests/*.in` を入力にして動かし、`*.out` と比べる。`AC`・`WA`・`RE`・`TLE` を表示。`-e 1e-6` で小数の誤差を認める。 |
+| `acrun test [FILE]`（`t`） | `tests/*.in` を入力にして動かし、`*.out` と比べる。`AC`・`WA`・`RE`・`TLE` を表示。`-e 1e-6` で小数の誤差を認め、`-t 3000` で制限時間をミリ秒で決める。例題は同時に試す（CPU の数まで）。時間を正確に測りたいときは `-j 1` で1件ずつ。 |
 | `acrun submit [FILE]`（`s`） | 解答をクリップボードにコピーし、提出ページを開く。 |
 | `acrun login` / `logout` | `REVEL_SESSION` のクッキーを保存する／消す（下を参照）。 |
 | `acrun init` | 設定ファイルの見本とテンプレートのフォルダを作る。 |

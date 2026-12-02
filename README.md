@@ -85,7 +85,7 @@ acrun submit            # copy the code and open the submit page
 |---|---|
 | `acrun new <contest>` | Create `<contest>/<task>/` with a solution file, `tests/`, the statement as `problem.md` and `.acrun.toml`. Accepts an id (`abc387`) or any contest URL. `-o a,b` fetches only some tasks, `-l cpp` picks a language. |
 | `acrun fetch <task URL>` | Fetch the samples and the statement of one task into the current directory (`-d DIR` to change it). |
-| `acrun test [FILE]` (`t`) | Run the solution against `tests/*.in` and compare with `*.out`. `-e 1e-6` accepts numeric answers within an error, `-t 3000` sets the time limit in ms. |
+| `acrun test [FILE]` (`t`) | Run the solution against `tests/*.in` and compare with `*.out`. `-e 1e-6` accepts numeric answers within an error, `-t 3000` sets the time limit in ms. Samples run side by side (one per CPU); `-j 1` runs them one at a time for exact timings. |
 | `acrun submit [FILE]` (`s`) | Copy the solution to the clipboard and open the submit page (`--no-copy` only opens it). |
 | `acrun login` / `logout` | Save / remove the `REVEL_SESSION` cookie (needed only for running contests). |
 | `acrun init` | Write the default config file and a templates directory. |

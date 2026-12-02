@@ -146,3 +146,42 @@ fn the_picker_needs_a_terminal() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--list"));
 }
+
+/// A local server that answers every request with `200 OK` and an HTML page,
+/// like a maintenance page or a captive portal.
+fn html_server() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = "<html>Under maintenance</html>";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[test]
+fn a_page_that_is_not_json_does_not_replace_the_cache() {
+    let root = cache(false);
+    let before = fs::read(root.path().join("cache/merged-problems.json")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_acrun"))
+        .args(["problems", "--list", "--refresh", "-n", "1"])
+        .env("ACRUN_CONFIG_DIR", root.path().join("config"))
+        .env("ACRUN_CACHE_DIR", root.path().join("cache"))
+        .env("ACRUN_PROBLEMS_API", html_server())
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    assert!(stdout(&out).starts_with("abc300"));
+    let after = fs::read(root.path().join("cache/merged-problems.json")).unwrap();
+    assert_eq!(before, after);
+}
