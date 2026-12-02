@@ -61,15 +61,12 @@ Or download the file for your computer. These links always point to the newest r
 | Windows (x86_64) | [`acrun-x86_64-pc-windows-msvc.zip`](https://github.com/hina-kura49/acrun/releases/latest/download/acrun-x86_64-pc-windows-msvc.zip) |
 | Checksums | [`SHA256SUMS`](https://github.com/hina-kura49/acrun/releases/latest/download/SHA256SUMS) |
 
-The macOS binary is not signed by Apple. If you download it by hand, macOS may say it "cannot be verified". Remove the download mark once:
+The macOS binaries are signed with a Developer ID and notarized by Apple. To install a downloaded file by hand, unpack it and move it onto your PATH:
 
 ```sh
 tar -xf acrun-aarch64-apple-darwin.tar.xz
-xattr -d com.apple.quarantine acrun-aarch64-apple-darwin/acrun
 sudo mv acrun-aarch64-apple-darwin/acrun /usr/local/bin/
 ```
-
-Homebrew and the install script do not need this.
 
 ## Usage
 
