@@ -27,6 +27,11 @@ pub const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const REQUEST_GAP: Duration = Duration::from_millis(1100);
 /// The submissions API returns at most this many submissions per request.
 const SUBMISSIONS_PAGE: usize = 500;
+/// The largest resource (merged-problems.json) is about 5 MB today.
+const MAX_RESPONSE_BYTES: u64 = 128 << 20;
+/// 2000 pages of 500 is a million submissions, far more than any user has;
+/// a server that keeps sending full pages is not believed beyond that.
+const MAX_SUBMISSION_PAGES: usize = 2000;
 
 #[derive(Deserialize)]
 struct RawProblem {
@@ -327,9 +332,10 @@ impl Filter {
         let short = format!("{}{index}", p.contest.to_lowercase());
         self.query.to_lowercase().split_whitespace().all(|word| {
             // A single ASCII letter is a problem index (`abc300 c`), not part of a word.
+            // `h` also finds the `Ex` problem whose id ends in `_h` (abc233_h).
             // Other single characters (a kanji such as `木`) are searched in the title.
             if word.len() == 1 && word.as_bytes()[0].is_ascii_alphabetic() {
-                return word == index;
+                return word == index || id.ends_with(&format!("_{word}"));
             }
             id.contains(word) || short.contains(word) || title.contains(word)
         })
@@ -421,11 +427,13 @@ pub fn statuses(submissions: &[Submission]) -> HashMap<&str, Status> {
 }
 
 /// Adds newly fetched submissions to the cached ones, without duplicates, oldest first.
-pub fn merge_submissions(mut old: Vec<Submission>, new: Vec<Submission>) -> Vec<Submission> {
-    old.extend(new);
-    old.sort_by_key(|s| (s.epoch_second, s.id));
-    old.dedup_by_key(|s| s.id);
-    old
+pub fn merge_submissions(old: Vec<Submission>, mut new: Vec<Submission>) -> Vec<Submission> {
+    // Fresher records first: the stable sort and dedup keep the first copy of an id,
+    // so a submission cached while judging (`WJ`) gets its final result.
+    new.extend(old);
+    new.sort_by_key(|s| (s.epoch_second, s.id));
+    new.dedup_by_key(|s| s.id);
+    new
 }
 
 /// `from_second` for the next request: the newest cached second, so submissions made in
@@ -553,6 +561,12 @@ pub fn build(
                 index: p.problem_index,
                 title: p.name.trim().to_string(),
             }
+        })
+        // Ids become directories, URLs and commands; drop anything that is not a plain id.
+        .filter(|p| {
+            [&p.id, &p.contest, &p.index]
+                .iter()
+                .all(|s| crate::atcoder::is_safe_id(s))
         })
         .collect())
 }
@@ -697,7 +711,7 @@ impl Api {
         if !status.is_success() {
             bail!("{url} returned {status}");
         }
-        Ok(response.text()?)
+        crate::atcoder::read_body(response, MAX_RESPONSE_BYTES)
     }
 }
 
@@ -737,7 +751,15 @@ pub fn load(user: Option<&str>, refresh: bool) -> Result<Loaded> {
         if api.failure().is_none() {
             eprintln!("downloading {what} from AtCoder Problems...");
         }
-        match api.get(&format!("{}/resources/{file}", api_base())) {
+        // A maintenance or proxy page answered with 200 must not replace a good cache.
+        let downloaded = api
+            .get(&format!("{}/resources/{file}", api_base()))
+            .and_then(|text| {
+                serde_json::from_str::<serde::de::IgnoredAny>(&text)
+                    .context("the response was not JSON")?;
+                Ok(text)
+            });
+        match downloaded {
             Ok(text) => {
                 write_atomic(&path, &text)?;
                 Ok(text)
@@ -778,7 +800,14 @@ pub fn load(user: Option<&str>, refresh: bool) -> Result<Loaded> {
         ));
     }
     Ok(Loaded {
-        problems: build(&problems, &contests, &models, &pairs, &submissions)?,
+        problems: build(&problems, &contests, &models, &pairs, &submissions).with_context(
+            || {
+                format!(
+                    "the cached data in {} looks broken; try `acrun problems --refresh`",
+                    dir.display()
+                )
+            },
+        )?,
         notes,
     })
 }
@@ -804,7 +833,7 @@ fn load_submissions(api: &Api, dir: &Path, user: &str, refresh: bool) -> Result<
         eprintln!("downloading the submissions of {user}...");
     }
     let mut from = next_from_second(&submissions);
-    loop {
+    for _ in 0..MAX_SUBMISSION_PAGES {
         let url = format!(
             "{}/atcoder-api/v3/user/submissions?user={user}&from_second={from}",
             api_base()
@@ -968,6 +997,19 @@ mod tests {
         assert_eq!(ContestType::of("abc"), ContestType::Other);
         assert_eq!(ContestType::of("abcxyz"), ContestType::Other);
         assert_eq!(ContestType::of("practice"), ContestType::Other);
+    }
+
+    #[test]
+    fn drops_problems_with_unsafe_ids() {
+        let problems = r#"[
+            {"id": "abc1_a", "contest_id": "abc1", "problem_index": "A", "name": "ok"},
+            {"id": "x_a", "contest_id": "../../etc", "problem_index": "A", "name": "up"},
+            {"id": "y_a", "contest_id": "y", "problem_index": "/tmp/x", "name": "abs"},
+            {"id": "z&calc", "contest_id": "z", "problem_index": "A", "name": "amp"}
+        ]"#;
+        let built = build(problems, "[]", "{}", "[]", &[]).unwrap();
+        let ids: Vec<_> = built.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["abc1_a"]);
     }
 
     #[test]
@@ -1148,6 +1190,31 @@ mod tests {
         let merged = merge_submissions(old, new);
         assert_eq!(merged.iter().map(|s| s.id).collect::<Vec<_>>(), [1, 2, 3]);
         assert_eq!(next_from_second(&[]), 0);
+    }
+
+    #[test]
+    fn a_fresher_result_replaces_a_cached_one() {
+        let old = vec![submission(1, 100, "a", "WJ")];
+        let new = vec![submission(1, 100, "a", "AC")];
+        let merged = merge_submissions(old, new);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].result, "AC");
+    }
+
+    #[test]
+    fn a_single_letter_finds_ex_problems_by_their_id() {
+        let mut problems = fixture_problems();
+        problems[0].id = "abc233_h".into();
+        problems[0].contest = "abc233".into();
+        problems[0].index = "Ex".into();
+        let filter = Filter {
+            query: "abc233 h".into(),
+            ..Filter::default()
+        };
+        assert_eq!(
+            ids(&problems, &select(&problems, &filter, Sort::Oldest)),
+            ["abc233_h"]
+        );
     }
 
     #[test]

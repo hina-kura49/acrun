@@ -62,6 +62,9 @@ enum Cmd {
         /// Time limit per sample in milliseconds (default: the task's limit)
         #[arg(short, long)]
         timeout: Option<u64>,
+        /// Samples run at the same time (default: the number of CPUs; 1 for exact timings)
+        #[arg(short, long)]
+        jobs: Option<usize>,
     },
     /// Copy the solution to the clipboard and open the submit page
     #[command(alias = "s")]
@@ -196,7 +199,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             file,
             error,
             timeout,
-        } => return test(file, error, timeout),
+            jobs,
+        } => return test(file, error, timeout, jobs),
         Cmd::Submit { file, no_copy } => submit(file, no_copy)?,
         Cmd::Login => login()?,
         Cmd::Logout => logout()?,
@@ -221,8 +225,10 @@ fn paint(text: &str, color: &str) -> String {
     }
 }
 
-fn pick_language<'a>(config: &'a Config, name: Option<&str>) -> Result<&'a Language> {
-    config.language(name.unwrap_or(&config.default_language))
+/// The language to use and its key in the config.
+fn pick_language<'a>(config: &'a Config, name: Option<&str>) -> Result<(String, &'a Language)> {
+    let name = name.unwrap_or(&config.default_language);
+    Ok((name.to_string(), config.language(name)?))
 }
 
 /// The task statement in Markdown, next to the solution file.
@@ -238,10 +244,24 @@ fn prepare_task(
     let page = client.task_page(&meta.url)?;
     warn_about_layout(&page, &meta.url);
     let tests = dir.join("tests");
+    platform::refuse_symlink(dir)?;
+    platform::refuse_symlink(&tests)?;
     fs::create_dir_all(&tests)?;
+    // Samples of another task fetched into the same directory must not be judged.
+    // Your own cases (`my-1.in`, ...) are kept.
+    for entry in fs::read_dir(&tests)? {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if name.starts_with("sample-") && (name.ends_with(".in") || name.ends_with(".out")) {
+            fs::remove_file(&path)?;
+        }
+    }
     for (i, sample) in page.samples.iter().enumerate() {
-        fs::write(tests.join(format!("sample-{}.in", i + 1)), &sample.input)?;
-        fs::write(tests.join(format!("sample-{}.out", i + 1)), &sample.output)?;
+        platform::write_file(&tests.join(format!("sample-{}.in", i + 1)), &sample.input)?;
+        platform::write_file(&tests.join(format!("sample-{}.out", i + 1)), &sample.output)?;
     }
     TaskMeta {
         time_limit_ms: page.time_limit_ms,
@@ -249,11 +269,11 @@ fn prepare_task(
     }
     .write(dir)?;
     if let Some(statement) = &page.statement {
-        fs::write(dir.join(PROBLEM_FILE), statement)?;
+        platform::write_file(&dir.join(PROBLEM_FILE), statement)?;
     }
     let solution = dir.join(&lang.file);
     if !solution.exists() {
-        fs::write(&solution, config::template_for(lang).unwrap_or_default())?;
+        platform::write_file(&solution, config::template_for(lang).unwrap_or_default())?;
     }
     Ok(page.samples.len())
 }
@@ -291,7 +311,7 @@ fn warn_about_layout(page: &atcoder::TaskPage, url: &str) {
 
 fn new(contest: &str, lang: Option<&str>, only: &[String]) -> Result<()> {
     let config = Config::load()?;
-    let lang = pick_language(&config, lang)?;
+    let (lang_name, lang) = pick_language(&config, lang)?;
     let contest = atcoder::parse_contest_id(contest)?;
     let client = atcoder::Client::new()?;
     let tasks: Vec<_> = client
@@ -301,6 +321,11 @@ fn new(contest: &str, lang: Option<&str>, only: &[String]) -> Result<()> {
         .collect();
     if tasks.is_empty() {
         bail!("no tasks matched {only:?}");
+    }
+    for label in only {
+        if !tasks.iter().any(|t| t.label.eq_ignore_ascii_case(label)) {
+            eprintln!("{} no task `{label}` in {contest}", paint("warning:", "33"));
+        }
     }
     for (i, task) in tasks.iter().enumerate() {
         if i > 0 {
@@ -313,6 +338,7 @@ fn new(contest: &str, lang: Option<&str>, only: &[String]) -> Result<()> {
             task: task.id.clone(),
             url: task.url.clone(),
             time_limit_ms: None,
+            language: Some(lang_name.clone()),
         };
         let count = prepare_task(&client, &dir, meta, lang)?;
         eprintln!(
@@ -326,7 +352,7 @@ fn new(contest: &str, lang: Option<&str>, only: &[String]) -> Result<()> {
 
 fn fetch(url: &str, dir: Option<PathBuf>, lang: Option<&str>) -> Result<()> {
     let config = Config::load()?;
-    let lang = pick_language(&config, lang)?;
+    let (lang_name, lang) = pick_language(&config, lang)?;
     let (contest, task) = atcoder::parse_task_url(url)?;
     let dir = dir.unwrap_or_else(|| PathBuf::from("."));
     let url = format!("{}/contests/{contest}/tasks/{task}", atcoder::BASE_URL);
@@ -339,6 +365,7 @@ fn fetch(url: &str, dir: Option<PathBuf>, lang: Option<&str>) -> Result<()> {
             task,
             url,
             time_limit_ms: None,
+            language: Some(lang_name),
         },
         lang,
     )?;
@@ -350,7 +377,8 @@ fn fetch(url: &str, dir: Option<PathBuf>, lang: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Resolves the solution file and its task directory.
+/// Resolves the solution file and its task directory. Without a file, the file of the
+/// language recorded in `.acrun.toml` is tried first, then the default language's.
 fn locate(config: &Config, file: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> {
     if let Some(file) = file {
         let file =
@@ -362,8 +390,14 @@ fn locate(config: &Config, file: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> 
         return Ok((file, dir));
     }
     let dir = std::env::current_dir()?;
-    let default = config.languages.get(&config.default_language).into_iter();
-    let found = default
+    let recorded = TaskMeta::read(&dir)
+        .ok()
+        .and_then(|m| m.language)
+        .and_then(|k| config.languages.get(&k));
+    let default = config.languages.get(&config.default_language);
+    let found = recorded
+        .into_iter()
+        .chain(default)
         .chain(config.languages.values())
         .map(|l| dir.join(&l.file))
         .find(|p| p.exists())
@@ -371,13 +405,19 @@ fn locate(config: &Config, file: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> 
     Ok((found, dir))
 }
 
-fn test(file: Option<PathBuf>, error: Option<f64>, timeout: Option<u64>) -> Result<ExitCode> {
+fn test(
+    file: Option<PathBuf>,
+    error: Option<f64>,
+    timeout: Option<u64>,
+    jobs: Option<usize>,
+) -> Result<ExitCode> {
     let config = Config::load()?;
     let (file, dir) = locate(&config, file)?;
-    let (_, lang) = config
-        .language_for_file(&file)
-        .with_context(|| format!("no language in the config matches {}", file.display()))?;
     let meta = TaskMeta::read(&dir).ok();
+    let recorded = meta.as_ref().and_then(|m| m.language.as_deref());
+    let (_, lang) = config
+        .language_for_file(&file, recorded)
+        .with_context(|| format!("no language in the config matches {}", file.display()))?;
     let limit = timeout
         .or(meta.as_ref().and_then(|m| m.time_limit_ms))
         .unwrap_or(config.timeout_ms);
@@ -393,9 +433,11 @@ fn test(file: Option<PathBuf>, error: Option<f64>, timeout: Option<u64>) -> Resu
         bail!("no samples in {}", dir.join("tests").display());
     }
 
+    let jobs = jobs.unwrap_or_else(|| thread::available_parallelism().map_or(1, |n| n.get()));
+    let results = judge::run_cases(&command, &dir, &cases, timeout, error, jobs);
     let mut passed = 0;
-    for case in &cases {
-        let result = judge::run_case(&command, &dir, case, timeout, error)?;
+    for (case, result) in cases.iter().zip(results) {
+        let result = result?;
         let color = if result.verdict == Verdict::Ac {
             "32"
         } else {
@@ -416,9 +458,9 @@ fn test(file: Option<PathBuf>, error: Option<f64>, timeout: Option<u64>) -> Resu
             passed += 1;
             continue;
         }
-        show("input", &fs::read_to_string(&case.input)?);
+        show("input", &read_lossy(&case.input)?);
         if result.verdict == Verdict::Wa {
-            show("expected", &fs::read_to_string(&case.output)?);
+            show("expected", &read_lossy(&case.output)?);
             show("actual", &result.stdout);
         }
         if let Some(code) = result.exit_code.filter(|_| result.verdict == Verdict::Re) {
@@ -438,9 +480,15 @@ fn test(file: Option<PathBuf>, error: Option<f64>, timeout: Option<u64>) -> Resu
     }
 }
 
+/// Reads a sample file for display; bytes that are not UTF-8 are replaced.
+fn read_lossy(path: &Path) -> Result<String> {
+    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
+}
+
 fn show(title: &str, text: &str) {
     const MAX_LINES: usize = 30;
     eprintln!("  {}", paint(&format!("{title}:"), "33"));
+    let text = platform::printable(text);
     let lines: Vec<_> = text.lines().collect();
     for line in lines.iter().take(MAX_LINES) {
         eprintln!("    {line}");
@@ -481,12 +529,7 @@ fn login() -> Result<()> {
     }
     let path = atcoder::session_file();
     fs::create_dir_all(path.parent().context("invalid config dir")?)?;
-    fs::write(&path, value)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    }
+    platform::write_secret(&path, value)?;
     eprintln!("{} {}", paint("saved", "32"), path.display());
     Ok(())
 }
@@ -603,13 +646,16 @@ fn list_line(p: &Problem, color: bool) -> String {
     let status = p.status.mark();
     format!(
         "{:<14} {:<3} {diff}  {status}  {}  {}",
-        p.contest, p.index, p.date, p.title
+        p.contest,
+        p.index,
+        p.date,
+        platform::printable(&p.title)
     )
 }
 
 /// What Enter in the picker does: the same files as `acrun new <contest> -o <task>`.
 fn set_up_problem(config: &Config, problem: &Problem, lang: Option<&str>) -> Result<()> {
-    let lang = pick_language(config, lang)?;
+    let (lang_name, lang) = pick_language(config, lang)?;
     let dir = Path::new(&problem.contest).join(problem.index.to_lowercase());
     let client = atcoder::Client::new()?;
     let meta = TaskMeta {
@@ -617,6 +663,7 @@ fn set_up_problem(config: &Config, problem: &Problem, lang: Option<&str>) -> Res
         task: problem.id.clone(),
         url: problem.url.clone(),
         time_limit_ms: None,
+        language: Some(lang_name),
     };
     let count = prepare_task(&client, &dir, meta, lang)?;
     eprintln!(
@@ -624,7 +671,7 @@ fn set_up_problem(config: &Config, problem: &Problem, lang: Option<&str>) -> Res
         paint("created", "32"),
         dir.join(&lang.file).display(),
         problem.id,
-        problem.title
+        platform::printable(&problem.title)
     );
     // With the shell function from `acrun shell-init`, the shell moves into the directory.
     match std::env::var_os(CD_FILE_ENV).filter(|f| !f.is_empty()) {

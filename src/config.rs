@@ -108,33 +108,40 @@ impl Config {
         }
     }
 
-    /// Finds the language whose `file` matches the given path's file name, then its extension.
-    pub fn language_for_file(&self, path: &Path) -> Option<(&str, &Language)> {
+    /// Finds the language for a solution file. Among the languages whose `file` (then
+    /// extension) matches, the first of these wins: `preferred` (recorded by `acrun new`
+    /// in `.acrun.toml`), `default_language`, the usual language of the extension
+    /// (`main.py` → `python`, not `pypy`), then the first in name order.
+    pub fn language_for_file(
+        &self,
+        path: &Path,
+        preferred: Option<&str>,
+    ) -> Option<(&str, &Language)> {
         let name = path.file_name()?.to_str()?;
-        if let Some(lang) = self
-            .languages
-            .get(&self.default_language)
-            .filter(|l| l.file == name)
-        {
-            return Some((self.default_language.as_str(), lang));
-        }
-        if let Some((k, l)) = self.languages.iter().find(|(_, l)| l.file == name) {
-            return Some((k.as_str(), l));
-        }
-        let ext = path.extension()?.to_str()?;
-        let same_ext =
-            |l: &Language| Path::new(&l.file).extension().and_then(|e| e.to_str()) == Some(ext);
-        if let Some(lang) = self
-            .languages
-            .get(&self.default_language)
-            .filter(|l| same_ext(l))
-        {
-            return Some((self.default_language.as_str(), lang));
-        }
-        self.languages
-            .iter()
-            .find(|(_, l)| same_ext(l))
-            .map(|(k, l)| (k.as_str(), l))
+        let ext = path.extension().and_then(|e| e.to_str());
+        let usual = ext.and_then(|e| match e {
+            "py" => Some("python"),
+            "cpp" | "cc" | "cxx" => Some("cpp"),
+            "rs" => Some("rust"),
+            _ => None,
+        });
+        let order: Vec<&str> = [preferred, Some(self.default_language.as_str()), usual]
+            .into_iter()
+            .flatten()
+            .collect();
+        let pick = |matches: &dyn Fn(&Language) -> bool| -> Option<(&str, &Language)> {
+            order
+                .iter()
+                .find_map(|k| self.languages.get_key_value(*k).filter(|(_, l)| matches(l)))
+                .or_else(|| self.languages.iter().find(|(_, l)| matches(l)))
+                .map(|(k, l)| (k.as_str(), l))
+        };
+        pick(&|l: &Language| l.file == name).or_else(|| {
+            let ext = ext?;
+            pick(&|l: &Language| {
+                Path::new(&l.file).extension().and_then(|e| e.to_str()) == Some(ext)
+            })
+        })
     }
 }
 
@@ -169,11 +176,14 @@ pub struct TaskMeta {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_limit_ms: Option<u64>,
+    /// The language chosen with `acrun new -l` (a key of `languages`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 impl TaskMeta {
     pub fn write(&self, dir: &Path) -> Result<()> {
-        fs::write(dir.join(TASK_META_FILE), toml::to_string(self)?)?;
+        crate::platform::write_file(&dir.join(TASK_META_FILE), toml::to_string(self)?)?;
         Ok(())
     }
 
@@ -186,7 +196,15 @@ impl TaskMeta {
                 path.display()
             )
         })?;
-        toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))
+        let meta: TaskMeta =
+            toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))?;
+        if !crate::atcoder::is_safe_id(&meta.contest) || !crate::atcoder::is_safe_id(&meta.task) {
+            bail!(
+                "{}: `contest` and `task` must be plain ids like abc387 and abc387_a",
+                path.display()
+            );
+        }
+        Ok(meta)
     }
 
     pub fn submit_url(&self) -> String {
@@ -223,19 +241,84 @@ mod tests {
     fn language_for_file_prefers_default_language() {
         let mut config = Config::default();
         assert_eq!(
-            config.language_for_file(Path::new("a/main.py")).unwrap().0,
+            config
+                .language_for_file(Path::new("a/main.py"), None)
+                .unwrap()
+                .0,
             "python"
         );
         config.default_language = "pypy".into();
         assert_eq!(
-            config.language_for_file(Path::new("a/main.py")).unwrap().0,
+            config
+                .language_for_file(Path::new("a/main.py"), None)
+                .unwrap()
+                .0,
             "pypy"
         );
         assert_eq!(
-            config.language_for_file(Path::new("a/sol.cpp")).unwrap().0,
+            config
+                .language_for_file(Path::new("a/sol.cpp"), None)
+                .unwrap()
+                .0,
             "cpp"
         );
-        assert!(config.language_for_file(Path::new("a/main.hs")).is_none());
+        assert!(
+            config
+                .language_for_file(Path::new("a/main.hs"), None)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn main_py_runs_with_python_unless_told_otherwise() {
+        let config = Config {
+            default_language: "cpp".into(),
+            ..Config::default()
+        };
+        // `pypy` sorts before `python`, but the usual language of .py wins.
+        assert_eq!(
+            config
+                .language_for_file(Path::new("a/main.py"), None)
+                .unwrap()
+                .0,
+            "python"
+        );
+        // A language recorded by `acrun new -l pypy` wins over both.
+        assert_eq!(
+            config
+                .language_for_file(Path::new("a/main.py"), Some("pypy"))
+                .unwrap()
+                .0,
+            "pypy"
+        );
+        // A recorded language whose file does not match is ignored.
+        assert_eq!(
+            config
+                .language_for_file(Path::new("a/main.py"), Some("rust"))
+                .unwrap()
+                .0,
+            "python"
+        );
+    }
+
+    #[test]
+    fn task_meta_rejects_unsafe_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(TASK_META_FILE),
+            "contest = \"../x\"\ntask = \"a\"\nurl = \"\"\n",
+        )
+        .unwrap();
+        assert!(TaskMeta::read(dir.path()).is_err());
+        fs::write(
+            dir.path().join(TASK_META_FILE),
+            "contest = \"abc1\"\ntask = \"abc1_a\"\nurl = \"\"\nlanguage = \"pypy\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            TaskMeta::read(dir.path()).unwrap().language.as_deref(),
+            Some("pypy")
+        );
     }
 
     #[test]
@@ -245,6 +328,7 @@ mod tests {
             task: "abc387_a".into(),
             url: String::new(),
             time_limit_ms: None,
+            language: None,
         };
         assert_eq!(
             meta.submit_url(),

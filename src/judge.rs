@@ -94,10 +94,29 @@ fn natural_key(name: &str) -> (String, u64) {
 }
 
 /// Replaces `{file}` and `{dir}` in a configured command. Paths are shell-quoted.
+///
+/// One pass from left to right: a path that contains `{dir}` (a directory named
+/// `x{dir}$(cmd)`) must not be expanded again, or its text would escape the quotes.
 pub fn expand(template: &str, file: &Path, dir: &Path) -> String {
-    template
-        .replace("{file}", &shell_quote(file))
-        .replace("{dir}", &shell_quote(dir))
+    let (file, dir) = (shell_quote(file), shell_quote(dir));
+    let mut out = String::with_capacity(template.len() + file.len() + dir.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        if let Some(after) = tail.strip_prefix("{file}") {
+            out.push_str(&file);
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("{dir}") {
+            out.push_str(&dir);
+            rest = after;
+        } else {
+            out.push('{');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn shell_quote(path: &Path) -> String {
@@ -164,7 +183,8 @@ fn read_pipe<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Ve
     })
 }
 
-fn kill(child: &mut Child) {
+/// Stops everything left in the solution's process group (on Unix).
+fn kill_group(child: &Child) {
     #[cfg(unix)]
     if let Ok(pid) = i32::try_from(child.id()) {
         // SAFETY: plain syscall; a negative pid targets the group created by `isolate`.
@@ -172,8 +192,52 @@ fn kill(child: &mut Child) {
             libc::kill(-pid, libc::SIGKILL);
         }
     }
+    #[cfg(not(unix))]
+    let _ = child;
+}
+
+fn kill(child: &mut Child) {
+    kill_group(child);
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Runs the cases on up to `jobs` threads at once and returns the results in case
+/// order. Solutions are mostly waiting for an interpreter to start, so running
+/// them side by side makes `acrun test` about as fast as the slowest sample.
+pub fn run_cases(
+    command: &str,
+    dir: &Path,
+    cases: &[Case],
+    timeout: Duration,
+    float_error: Option<f64>,
+    jobs: usize,
+) -> Vec<Result<CaseResult>> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<Result<CaseResult>>>> =
+        cases.iter().map(|_| Mutex::new(None)).collect();
+    thread::scope(|scope| {
+        for _ in 0..jobs.clamp(1, cases.len().max(1)) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(case) = cases.get(i) else { break };
+                    let result = run_case(command, dir, case, timeout, float_error);
+                    *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(|| Err(anyhow::anyhow!("the case did not run")))
+        })
+        .collect()
 }
 
 pub fn run_case(
@@ -184,7 +248,8 @@ pub fn run_case(
     float_error: Option<f64>,
 ) -> Result<CaseResult> {
     let input = fs::read(&case.input)?;
-    let expected = fs::read_to_string(&case.output)?;
+    // A file that is not UTF-8 is compared as best we can rather than aborting the run.
+    let expected = String::from_utf8_lossy(&fs::read(&case.output)?).into_owned();
 
     let start = Instant::now();
     let mut command_line = shell(command);
@@ -206,7 +271,12 @@ pub fn run_case(
     let stderr = read_pipe(child.stderr.take());
 
     let status = match child.wait_timeout(timeout)? {
-        Some(status) => Some(status),
+        Some(status) => {
+            // Something started in the background (`sleep 9 & echo 3`) would keep the
+            // pipes open and make the readers below wait for it.
+            kill_group(&child);
+            Some(status)
+        }
         None => {
             kill(&mut child);
             None
@@ -382,6 +452,111 @@ mod tests {
         let command = expand("{file}", &script, dir.path());
         let result = run_case(&command, dir.path(), case, t, None).unwrap();
         assert_eq!(result.verdict, Verdict::Ac, "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_cases_side_by_side_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests");
+        fs::create_dir(&tests).unwrap();
+        for n in 1..=4 {
+            fs::write(tests.join(format!("s-{n}.in")), format!("{n}\n")).unwrap();
+            let out = if n == 3 {
+                "x".to_string()
+            } else {
+                n.to_string()
+            };
+            fs::write(tests.join(format!("s-{n}.out")), format!("{out}\n")).unwrap();
+        }
+        let cases = collect_cases(dir.path()).unwrap();
+        let start = Instant::now();
+        let results = run_cases(
+            "sleep 0.5; cat",
+            dir.path(),
+            &cases,
+            Duration::from_secs(5),
+            None,
+            4,
+        );
+        let elapsed = start.elapsed();
+        let verdicts: Vec<_> = results.into_iter().map(|r| r.unwrap().verdict).collect();
+        assert_eq!(
+            verdicts,
+            [Verdict::Ac, Verdict::Ac, Verdict::Wa, Verdict::Ac]
+        );
+        assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
+        let one = run_cases("cat", dir.path(), &cases, Duration::from_secs(5), None, 1);
+        assert_eq!(one.len(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_background_process_does_not_hold_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests");
+        fs::create_dir(&tests).unwrap();
+        fs::write(tests.join("s.in"), "").unwrap();
+        fs::write(tests.join("s.out"), "3\n").unwrap();
+        let case = &collect_cases(dir.path()).unwrap()[0];
+        let start = Instant::now();
+        let result = run_case(
+            "sleep 5 & echo 3",
+            dir.path(),
+            case,
+            Duration::from_millis(2000),
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.verdict, Verdict::Ac);
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn expected_output_that_is_not_utf8_does_not_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let tests = dir.path().join("tests");
+        fs::create_dir(&tests).unwrap();
+        fs::write(tests.join("s.in"), "").unwrap();
+        fs::write(tests.join("s.out"), b"\xff\n").unwrap();
+        let case = &collect_cases(dir.path()).unwrap()[0];
+        let result = run_case("echo x", dir.path(), case, Duration::from_secs(5), None).unwrap();
+        assert_eq!(result.verdict, Verdict::Wa);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paths_containing_placeholders_are_not_expanded_again() {
+        let dir = Path::new("/t/x{dir}$(touch PWNED)");
+        let cmd = expand("python3 {file} {dir}", &dir.join("main.py"), dir);
+        assert_eq!(
+            cmd,
+            "python3 '/t/x{dir}$(touch PWNED)/main.py' '/t/x{dir}$(touch PWNED)'"
+        );
+        assert_eq!(
+            expand("echo {x} {{dir}}", dir, Path::new("/d")),
+            "echo {x} {/d}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hostile_directory_name_runs_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("x{dir}$(touch PWNED)");
+        fs::create_dir_all(dir.join("tests")).unwrap();
+        fs::write(dir.join("tests/s.in"), "1\n").unwrap();
+        fs::write(dir.join("tests/s.out"), "1\n").unwrap();
+        fs::write(dir.join("main.sh"), "cat\n").unwrap();
+        let case = &collect_cases(&dir).unwrap()[0];
+        let cmd = expand("sh {file}", &dir.join("main.sh"), &dir);
+        let result = run_case(&cmd, &dir, case, Duration::from_secs(5), None).unwrap();
+        assert_eq!(result.verdict, Verdict::Ac);
+        assert!(!dir.join("PWNED").exists() && !root.path().join("PWNED").exists());
     }
 
     #[test]

@@ -26,16 +26,43 @@ local defaults = {
 
 M.config = vim.deepcopy(defaults)
 
+local function is_solution(buf)
+  local name = vim.api.nvim_buf_get_name(buf)
+  return name ~= "" and vim.bo[buf].buftype == "" and vim.fn.fnamemodify(name, ":t") ~= "problem.md"
+end
+
+--- The solution buffer: the current one, or, when the cursor is in the statement or
+--- the test output, the previous window's or another window's in this tab page.
+local function solution_buffer()
+  local current = vim.api.nvim_get_current_buf()
+  if is_solution(current) then
+    return current
+  end
+  local previous = vim.fn.win_getid(vim.fn.winnr("#"))
+  if previous ~= 0 and is_solution(vim.api.nvim_win_get_buf(previous)) then
+    return vim.api.nvim_win_get_buf(previous)
+  end
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local buf = vim.api.nvim_win_get_buf(win)
+    if is_solution(buf) then
+      return buf
+    end
+  end
+  return nil
+end
+
 local function current_file()
-  local file = vim.api.nvim_buf_get_name(0)
-  if file == "" then
-    vim.notify("acrun: the buffer has no file", vim.log.levels.WARN)
+  local buf = solution_buffer()
+  if not buf then
+    vim.notify("acrun: open your solution file first", vim.log.levels.WARN)
     return nil
   end
-  if vim.bo.modified then
-    vim.cmd("write")
+  if vim.bo[buf].modified then
+    vim.api.nvim_buf_call(buf, function()
+      vim.cmd("write")
+    end)
   end
-  return file
+  return vim.api.nvim_buf_get_name(buf)
 end
 
 --- Runs the samples for the current file and shows the result in a terminal window.
@@ -105,7 +132,16 @@ local function open_problem(path)
   if width < 1 then
     width = math.floor(vim.o.columns * width)
   end
-  vim.cmd("rightbelow vertical " .. width .. "split " .. vim.fn.fnameescape(path))
+  -- The statement is text from the problem setter: do not apply `vim:` modelines in it.
+  local modeline = vim.o.modeline
+  vim.o.modeline = false
+  local ok, err = pcall(vim.cmd, "rightbelow vertical " .. width .. "split " .. vim.fn.fnameescape(path))
+  vim.o.modeline = modeline
+  if not ok then
+    vim.notify("acrun: " .. tostring(err), vim.log.levels.ERROR)
+    return
+  end
+  vim.bo.modeline = false
   local win = vim.api.nvim_get_current_win()
   vim.bo.modifiable = false
   vim.bo.readonly = true

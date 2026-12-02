@@ -14,10 +14,12 @@ fn selector(css: &str) -> Selector {
 pub fn to_markdown(html: &str) -> Option<String> {
     let doc = Html::parse_document(html);
     let statement = doc.select(&selector("#task-statement")).next()?;
-    // Newer pages have Japanese and English statements; use the Japanese one.
+    // Newer pages have Japanese and English statements; use the Japanese one,
+    // or the English one when there is no Japanese statement.
     let body = statement
         .select(&selector("span.lang-ja"))
         .next()
+        .or_else(|| statement.select(&selector("span.lang-en")).next())
         .unwrap_or(statement);
 
     let mut out = String::new();
@@ -76,7 +78,7 @@ impl Blocks {
     fn walk(&mut self, element: ElementRef) {
         let mut para = String::new();
         for child in element.children() {
-            match ElementRef::wrap(child).filter(|e| is_block(e.value().name())) {
+            match ElementRef::wrap(child).filter(|e| is_block(e.value().name()) || has_blocks(*e)) {
                 Some(el) => {
                     self.block(std::mem::take(&mut para).trim());
                     self.element(el);
@@ -159,6 +161,15 @@ fn is_block(name: &str) -> bool {
             | "style"
             | "button"
     )
+}
+
+/// An inline element (`<span>`) that wraps paragraphs or headings is walked as a
+/// container, not flattened into one line.
+fn has_blocks(el: ElementRef) -> bool {
+    el.descendants()
+        .skip(1)
+        .filter_map(ElementRef::wrap)
+        .any(|e| is_block(e.value().name()))
 }
 
 /// Inline content of a paragraph, list item or heading.
@@ -264,26 +275,32 @@ fn table(el: ElementRef) -> String {
     out
 }
 
+const MAX_DEPTH: usize = 64;
+
 /// Replaces common TeX in AtCoder's `<var>` with plain text: `1 \leq N \leq 10^{5}` → `1 ≤ N ≤ 10^5`.
 pub fn tex_to_text(tex: &str) -> String {
     let chars: Vec<char> = tex.chars().collect();
     let mut i = 0;
-    let out = convert(&chars, &mut i, false);
+    let out = convert(&chars, &mut i, false, 0);
     collapse(&out)
 }
 
 /// Converts until the end, or until the closing `}` of a group when `in_group`.
-fn convert(chars: &[char], i: &mut usize, in_group: bool) -> String {
+fn convert(chars: &[char], i: &mut usize, in_group: bool, depth: usize) -> String {
     let mut out = String::new();
+    // Deeply nested braces would overflow the stack; past this depth they are ignored.
+    if depth > MAX_DEPTH {
+        return out;
+    }
     while *i < chars.len() {
         let c = chars[*i];
         *i += 1;
         match c {
             '}' if in_group => return out,
-            '{' => out.push_str(&convert(chars, i, true)),
+            '{' => out.push_str(&convert(chars, i, true, depth + 1)),
             '}' => {}
             '^' | '_' => {
-                let arg = argument(chars, i);
+                let arg = argument(chars, i, depth);
                 if arg.chars().all(char::is_alphanumeric) {
                     out.push(c);
                     out.push_str(&arg);
@@ -291,7 +308,7 @@ fn convert(chars: &[char], i: &mut usize, in_group: bool) -> String {
                     out.push_str(&format!("{c}({arg})"));
                 }
             }
-            '\\' => out.push_str(&command(chars, i)),
+            '\\' => out.push_str(&command(chars, i, depth)),
             '~' => out.push(' '),
             _ => out.push(c),
         }
@@ -300,18 +317,18 @@ fn convert(chars: &[char], i: &mut usize, in_group: bool) -> String {
 }
 
 /// One argument: a `{group}`, a `\command`, or a single character.
-fn argument(chars: &[char], i: &mut usize) -> String {
+fn argument(chars: &[char], i: &mut usize, depth: usize) -> String {
     while *i < chars.len() && chars[*i] == ' ' {
         *i += 1;
     }
     match chars.get(*i) {
         Some('{') => {
             *i += 1;
-            convert(chars, i, true)
+            convert(chars, i, true, depth + 1)
         }
         Some('\\') => {
             *i += 1;
-            command(chars, i)
+            command(chars, i, depth)
         }
         Some(&c) => {
             *i += 1;
@@ -321,7 +338,7 @@ fn argument(chars: &[char], i: &mut usize) -> String {
     }
 }
 
-fn command(chars: &[char], i: &mut usize) -> String {
+fn command(chars: &[char], i: &mut usize, depth: usize) -> String {
     let start = *i;
     while *i < chars.len() && chars[*i].is_ascii_alphabetic() {
         *i += 1;
@@ -399,21 +416,21 @@ fn command(chars: &[char], i: &mut usize) -> String {
             return name;
         }
         "frac" | "dfrac" | "tfrac" => {
-            let num = argument(chars, i);
-            let den = argument(chars, i);
+            let num = argument(chars, i, depth);
+            let den = argument(chars, i, depth);
             return format!("{}/{}", wrap(&num), wrap(&den));
         }
-        "sqrt" => return format!("√{}", wrap(&argument(chars, i))),
+        "sqrt" => return format!("√{}", wrap(&argument(chars, i, depth))),
         "binom" => {
-            let n = argument(chars, i);
-            let k = argument(chars, i);
+            let n = argument(chars, i, depth);
+            let k = argument(chars, i, depth);
             return format!("C({n}, {k})");
         }
-        "overline" | "bar" => return format!("{}̄", argument(chars, i)),
+        "overline" | "bar" => return format!("{}̄", argument(chars, i, depth)),
         // Formatting commands: keep the content.
         "mathrm" | "text" | "textrm" | "mathbf" | "textbf" | "mathit" | "texttt" | "mathtt"
         | "mathsf" | "operatorname" | "mathcal" | "mathbb" | "boldsymbol" => {
-            return argument(chars, i);
+            return argument(chars, i, depth);
         }
         // Spacing and sizing commands without content.
         "left" | "right" | "displaystyle" | "textstyle" | "big" | "Big" | "bigg" | "Bigg"
@@ -435,6 +452,15 @@ fn wrap(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn survives_deeply_nested_and_broken_tex() {
+        let deep = "{".repeat(200_000) + "x" + &"}".repeat(200_000);
+        assert_eq!(tex_to_text(&deep), "x");
+        for broken in [r"\frac", r"x^", "}}{", r"\", r"\sqrt", r"\left\{"] {
+            let _ = tex_to_text(broken);
+        }
+    }
 
     #[test]
     fn converts_common_tex() {
@@ -521,6 +547,20 @@ A B
 (20+25)^2=2025 です。
 ";
         assert_eq!(md, expected);
+    }
+
+    #[test]
+    fn keeps_the_structure_of_an_english_only_statement() {
+        let html = r#"<div id="task-statement"><span class="lang"><span class="lang-en">
+<div class="part"><section><h3>Problem</h3><p>Hello <var>N</var>.</p></section></div>
+<div class="part"><section><h3>Sample Input 1</h3><pre>1 2
+</pre></section></div>
+</span></span></div>"#;
+        let md = to_markdown(html).unwrap();
+        assert_eq!(
+            md,
+            "## Problem\n\nHello N.\n\n## Sample Input 1\n\n```\n1 2\n```\n"
+        );
     }
 
     #[test]
