@@ -15,6 +15,8 @@ targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-da
 install-path = "CARGO_HOME"
 # Where to host releases
 hosting = "github"
+# Sign the macOS binaries with codesign (only when the CODESIGN_* variables are set; see release.yml)
+macos-sign = true
 # Whether to install an updater program
 install-updater = false
 # A GitHub repo to push Homebrew formulas to
